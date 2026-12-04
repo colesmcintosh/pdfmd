@@ -52,6 +52,13 @@ pub struct ConvertResult {
     /// [`ConvertOptions::image_dir`] is `None`. The caller is responsible
     /// for writing each one to `image_dir/filename`.
     pub images: Vec<ExtractedImage>,
+    /// 1-based page numbers that produced no extracted text.
+    ///
+    /// A scanned or image-only page has no text layer, so it is listed
+    /// here and adds no text to [`markdown`](Self::markdown). When image
+    /// extraction is on, a Markdown image link for that page is still
+    /// written. The CLI prints this list on stderr.
+    pub empty_pages: Vec<usize>,
 }
 
 /// Top-level error returned from [`convert_pdf_to_markdown`].
@@ -64,14 +71,21 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The first paragraph is promoted to `#` when it is a single line and not
 /// already a heading or image. With [`ConvertOptions::image_dir`] set,
 /// supported image XObjects are returned in [`ConvertResult::images`] and
-/// referenced inline as `![](dir/filename)`.
+/// referenced inline as `![](dir/filename)`. Pages with no text layer are
+/// listed in [`ConvertResult::empty_pages`] and contribute no text.
 pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Result<ConvertResult> {
     let (layouts, images, roles) = extract_document(pdf_bytes, opts.image_dir.is_some())?;
 
-    let pages: Vec<String> = format_pages(&layouts, &roles)
-        .into_iter()
-        .filter(|page| !page.trim().is_empty())
-        .collect();
+    let mut empty_pages = Vec::new();
+    let mut pages = Vec::new();
+    for (index, page) in format_pages(&layouts, &roles).into_iter().enumerate() {
+        if !page_has_extracted_text(&page) {
+            empty_pages.push(index + 1);
+        }
+        if !page.trim().is_empty() {
+            pages.push(page);
+        }
+    }
 
     let joiner = if opts.include_page_breaks {
         "\n\n---\n\n"
@@ -86,7 +100,35 @@ pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Resul
 
     promote_document_title(&mut markdown);
     ensure_trailing_newline(&mut markdown);
-    Ok(ConvertResult { markdown, images })
+    Ok(ConvertResult {
+        markdown,
+        images,
+        empty_pages,
+    })
+}
+
+// Image sentinels are not a text layer. Stripping them keeps a scan that
+// only paints an image on `empty_pages` while its Markdown image link stays.
+fn page_has_extracted_text(page: &str) -> bool {
+    if !page.contains(IMAGE_MARK) {
+        return !page.trim().is_empty();
+    }
+    let mut rest = page;
+    let mut text = String::new();
+    while let Some(start) = rest.find(IMAGE_MARK) {
+        text.push_str(&rest[..start]);
+        let after = &rest[start + IMAGE_MARK.len_utf8()..];
+        let Some(end) = after.find(IMAGE_MARK) else {
+            // An unclosed sentinel is not a filename. Keep the tail so a
+            // stray mark cannot hide real text from the warning.
+            text.push_str(after);
+            rest = "";
+            break;
+        };
+        rest = &after[end + IMAGE_MARK.len_utf8()..];
+    }
+    text.push_str(rest);
+    !text.trim().is_empty()
 }
 
 /// Append a `\n` if the string doesn't already end in one. Extracted so the
@@ -224,5 +266,119 @@ mod tests {
         .expect("read fixture");
         let result = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
         assert!(result.markdown.ends_with('\n'));
+    }
+
+    #[test]
+    fn page_has_extracted_text_ignores_image_sentinels() {
+        assert!(!page_has_extracted_text(""));
+        assert!(!page_has_extracted_text(" \n\t"));
+        assert!(page_has_extracted_text("Hello"));
+        let mark = IMAGE_MARK;
+        assert!(!page_has_extracted_text(&format!(
+            "{mark}img-001.jpg{mark}"
+        )));
+        assert!(!page_has_extracted_text(&format!(
+            "\n\n{mark}img-001.jpg{mark}\n"
+        )));
+        assert!(page_has_extracted_text(&format!(
+            "Hi {mark}img-001.jpg{mark}"
+        )));
+        // Unclosed sentinel: the tail is text, not a hidden filename.
+        assert!(page_has_extracted_text(&format!("{mark}img-001.jpg")));
+        assert!(!page_has_extracted_text(&mark.to_string()));
+    }
+
+    #[test]
+    fn convert_lists_pages_that_have_no_text_layer() {
+        let bytes = text_then_blank_pdf();
+        let result = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(result.markdown.contains("Hello"));
+        assert!(!result.markdown.contains("---"));
+        assert_eq!(result.empty_pages, vec![2, 3]);
+        assert!(result.images.is_empty());
+    }
+
+    #[test]
+    fn convert_reports_image_only_pages_and_keeps_the_image_link() {
+        let bytes = text_and_image_pdf();
+        let plain = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(plain.markdown.contains("Hello"));
+        assert!(!plain.markdown.contains("![]("));
+        assert_eq!(plain.empty_pages, vec![2]);
+
+        let with_images = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                include_page_breaks: false,
+                image_dir: Some("figs"),
+            },
+        )
+        .unwrap();
+        assert!(with_images.markdown.contains("Hello"));
+        assert!(with_images.markdown.contains("![](figs/img-001.jpg)"));
+        assert_eq!(with_images.empty_pages, vec![2]);
+        assert_eq!(with_images.images.len(), 1);
+        assert_eq!(with_images.images[0].filename, "img-001.jpg");
+    }
+
+    fn text_then_blank_pdf() -> Vec<u8> {
+        let content = b"BT /F1 12 Tf (Hello) Tj ET";
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R 6 0 R]/Count 3>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj
+4 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+6 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+7 0 obj <</Length {}>>
+stream
+",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
+    fn text_and_image_pdf() -> Vec<u8> {
+        let text = b"BT /F1 12 Tf (Hello) Tj ET";
+        let paint = b"/Im1 Do";
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+4 0 obj <</Length {}>>
+stream
+",
+            text.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(text);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        body.extend_from_slice(
+            format!(
+                "\
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+6 0 obj <</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 7 0 R>>>>/MediaBox[0 0 200 200]/Contents 8 0 R>> endobj
+7 0 obj <</Type/XObject/Subtype/Image/Filter/DCTDecode/Length 3>>
+stream
+JPG
+endstream
+endobj
+8 0 obj <</Length {}>>
+stream
+",
+                paint.len()
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(paint);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        crate::pdf::test_pdf::build_xref_pdf(&body)
     }
 }

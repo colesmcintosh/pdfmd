@@ -50,6 +50,8 @@ python -m unittest discover -s python/tests
 
 - Own the stack; don't wrap someone else's.
 - Encrypted PDFs and `LZWDecode` stay unsupported — return `PdfError`.
+- Scanned and image-only pages have no text layer. Do not add an OCR
+  crate. `ConvertResult::empty_pages` reports them; the CLI warns.
 - Title promotion lives in `lib::promote_document_title`, not heuristics.
 - Image sentinels (`\u{0001}filename\u{0001}`) and
   `lib::rewrite_image_marks` must stay in sync.

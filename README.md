@@ -1,6 +1,8 @@
 # pdfmd
 
 [![CI](https://github.com/colesmcintosh/pdfmd/actions/workflows/ci.yml/badge.svg)](https://github.com/colesmcintosh/pdfmd/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/pdfmd)](https://crates.io/crates/pdfmd)
+[![docs.rs](https://docs.rs/pdfmd/badge.svg)](https://docs.rs/pdfmd)
 [![Coverage](https://img.shields.io/badge/coverage-99%25-brightgreen)](#testing--quality)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-1.70%2B-blue)](https://www.rust-lang.org)
@@ -9,16 +11,33 @@
 
 A fast, **zero-dependency** PDF → Markdown converter written in Rust.
 
-`pdfmd` owns the entire stack from PDF bytes to Markdown — xref and object-stream reader, zlib/DEFLATE decoder, fonts and `ToUnicode` CMaps, content-stream interpreter, layout heuristics, and CLI parser — with an empty `[dependencies]` table. See [`VISION.md`](VISION.md) for the design principles and [colesmcintosh.github.io/pdfmd](https://colesmcintosh.github.io/pdfmd/) for an overview.
+`pdfmd` owns the entire stack from PDF bytes to Markdown — xref and object-stream reader, zlib/DEFLATE decoder, fonts and `ToUnicode` CMaps, content-stream interpreter, layout heuristics, and CLI parser — with an empty `[dependencies]` table. It targets born-digital PDFs that already have a text layer: a scanned or image-only page produces no text. See [`VISION.md`](VISION.md) for the design principles and [colesmcintosh.github.io/pdfmd](https://colesmcintosh.github.io/pdfmd/) for an overview.
 
 ## Install
 
+From source, with Rust 1.70 or newer:
+
 ```sh
-cargo install pdfmd          # crates.io (Rust 1.70+)
+cargo install pdfmd          # crates.io
 cargo install --path .       # from a checkout
 ```
 
-Tagged releases also attach unsigned CLI binaries (`pdfmd` / `pdfmd.exe`) plus `SHA256SUMS` for Linux (`x86_64` / `aarch64` static musl), macOS (`x86_64` / `arm64`, 11+), and Windows (`x86_64` MSVC).
+### Prebuilt binary
+
+Tagged releases also attach CLI binaries and `SHA256SUMS`. The binaries are **unsigned**; the checksum only shows that the archive matches the GitHub release. Linux archives are static musl (`x86_64` and `aarch64`). macOS archives target 11 or newer (`x86_64` and `arm64`). The Windows archive is `x86_64` MSVC with the CRT linked statically.
+
+```sh
+# Replace VERSION and ARCHIVE. The tag is v plus the version.
+VERSION=0.4.1
+ARCHIVE=pdfmd-x86_64-unknown-linux-musl.tar.gz
+BASE="https://github.com/colesmcintosh/pdfmd/releases/download/v${VERSION}"
+curl -fsSL -o "$ARCHIVE" "${BASE}/${ARCHIVE}"
+curl -fsSL -o SHA256SUMS "${BASE}/SHA256SUMS"
+grep " ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+tar -xzf "$ARCHIVE"
+```
+
+Other archives: `pdfmd-aarch64-unknown-linux-musl.tar.gz`, `pdfmd-x86_64-apple-darwin.tar.gz`, `pdfmd-aarch64-apple-darwin.tar.gz`, and `pdfmd-x86_64-pc-windows-msvc.zip` (unzip that one). On macOS, check the same `SHA256SUMS` line with `shasum -a 256 -c -`. On Windows, compare `Get-FileHash -Algorithm SHA256` with that line.
 
 ## CLI
 
@@ -31,6 +50,8 @@ cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
+Pages with no text layer are omitted from the Markdown. Their page numbers are printed on stderr, and the process still exits 0.
+
 Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID.
 
 ## Library
@@ -42,6 +63,7 @@ use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
 
 let result = convert_pdf_to_markdown(&pdf_bytes, &ConvertOptions::default())?;
 print!("{}", result.markdown); // result.images is populated when image_dir is set
+// result.empty_pages lists 1-based pages that yielded no text
 ```
 
 ### Python
@@ -57,6 +79,7 @@ import pdfmd
 
 result = pdfmd.convert_file("paper.pdf", page_breaks=True, image_dir="figs")
 print(result.markdown)
+print(result.empty_pages)  # 1-based pages with no text layer
 result.write_images("figs")
 
 # Batch conversion across a thread pool (returns results in input order)
@@ -74,7 +97,7 @@ else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
 ```
 
-All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`.
+All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0.
 
 ## Markdown reconstruction
 
@@ -100,25 +123,36 @@ Pages and multi-page Markdown formatting fan out on `std::thread::scope`, fonts 
 
 ### Corpus benchmark & text fidelity
 
-Across 10 public PDFs (1,120 pages, 19.6 MB spanning arXiv papers, W3C CSS 2.1, RFC 9110, NIST specs, NASA handbook, IRS W-9, US Constitution):
+Across 10 public PDFs (1,120 pages, 19.6 MB spanning arXiv papers, W3C CSS 2.1, RFC 9110, NIST specs, NASA handbook, IRS W-9, US Constitution), on the Apple Silicon machine from the benchmark above. Those files are not in this repository; the figures are that local run.
 
 - **Batch CLI wall time:** `158.8 ms ± 12.1 ms` for all 10 documents (`hyperfine --warmup 3 --runs 20`).
-- **Text fidelity vs. Poppler `pdftotext`:** `0.976` mean Token F1 and `0.923` mean reading-order NID, with `0` invalid/replacement characters and `0` unconverted Unicode bullets.
+- **Text fidelity vs. Poppler `pdftotext -layout`:** `0.976` mean Token F1 and `0.923` mean reading-order NID, with `0` invalid/replacement characters and `0` unconverted Unicode bullets.
 
-### Published comparison targets
+### Reproducing a comparison
 
-Warmed in-process timings on local synthetic PDFs matching the page counts of commonly published library benchmarks (throughput targets, not claims on identical corpora or hardware):
+Text fidelity against another extractor is measured with the `quality` harness. Poppler `pdftotext` is the reference when it is on `PATH`. It is not a CI dependency. A `.txt` reference (what `pdftotext` writes) scores NID and Token F1. A `.md` reference also scores tables, headings, lists, and code.
 
-| document shape | published target | `pdfmd` local run | speedup |
-| --- | ---: | ---: | ---: |
-| `1_page.pdf` | 2.0 ms | 0.012 ms | ~167x |
-| `24_pages.pdf` | 41.0 ms | 0.118 ms | ~347x |
-| `60_pages.pdf` | 123.0 ms | 0.201 ms | ~612x |
-| `457_pages.pdf` (100 MB) | 777.0 ms | 0.933 ms | ~833x |
+```sh
+mkdir -p /tmp/pdfmd-cmp/pdfs /tmp/pdfmd-cmp/ref
+cp tests/fixtures/sample.pdf /tmp/pdfmd-cmp/pdfs/
+pdftotext -layout /tmp/pdfmd-cmp/pdfs/sample.pdf /tmp/pdfmd-cmp/ref/sample.txt
+cargo run --release --bin quality --features dev-harness -- \
+  eval /tmp/pdfmd-cmp/pdfs /tmp/pdfmd-cmp/ref
+```
+
+Wall time on the same file, when `hyperfine` is installed:
+
+```sh
+hyperfine --warmup 5 --runs 20 -N \
+  'pdfmd tests/fixtures/sample.pdf' \
+  'pdftotext -layout tests/fixtures/sample.pdf -'
+```
+
+`quality` reports fidelity. Measure speed with `hyperfine` against a named tool and a file you have.
 
 ## Testing & quality
 
-522 Rust tests (449 unit + 24 integration + 44 end-to-end quality + 5 scorer unit tests) plus 32 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+554 Rust tests (453 library unit + 26 CLI + 26 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
 
 ```sh
 cargo test --all-targets --all-features
@@ -145,10 +179,11 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 
 ## Limitations
 
+- Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
 - Fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
 
 ## Contributing & License
 
-Development rules and release steps live in [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md). Licensed under [MIT](LICENSE).
+Development rules and release steps live in [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports use [GitHub private vulnerability reporting](SECURITY.md). Licensed under [MIT](LICENSE).

@@ -35,6 +35,17 @@ class ConvertTests(unittest.TestCase):
         self.assertTrue(result.markdown.startswith("# "))
         self.assertTrue(result.markdown.endswith("\n"))
         self.assertEqual(result.images, [])
+        self.assertEqual(result.empty_pages, [])
+
+    def test_empty_pages_lists_a_page_with_no_text_layer(self) -> None:
+        result = pdfmd.convert(_blank_pdf())
+        self.assertEqual(result.markdown.strip(), "")
+        self.assertEqual(result.empty_pages, [1])
+
+    def test_empty_pages_skip_pages_that_have_text(self) -> None:
+        result = pdfmd.convert(_text_then_blank_pdf())
+        self.assertIn("Hello", result.markdown)
+        self.assertEqual(result.empty_pages, [2, 3])
 
     def test_accepts_bytearray_and_memoryview(self) -> None:
         expected = pdfmd.convert(self.data).markdown
@@ -191,6 +202,36 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("failed to write output", stderr)
 
+    def test_warns_on_stderr_for_pages_with_no_text(self) -> None:
+        code, stdout, stderr = self.run_cli("-", stdin=_text_then_blank_pdf())
+        self.assertEqual(code, 0)
+        self.assertIn("Hello", stdout)
+        self.assertNotIn("warning", stdout)
+        self.assertEqual(
+            stderr.strip(),
+            "warning: no text extracted from pages 2-3 "
+            "(no text layer; scanned or image-only PDFs produce no text)",
+        )
+
+    def test_stays_quiet_when_every_page_has_text(self) -> None:
+        code, stdout, stderr = self.run_cli(str(FIXTURE))
+        self.assertEqual(code, 0)
+        self.assertTrue(stdout)
+        self.assertNotIn("no text extracted", stderr)
+
+    def test_empty_page_warning_collapses_ranges(self) -> None:
+        self.assertIsNone(cli._empty_page_warning([]))
+        self.assertEqual(
+            cli._empty_page_warning([2]),
+            "warning: no text extracted from page 2 "
+            "(no text layer; scanned or image-only PDFs produce no text)",
+        )
+        self.assertEqual(
+            cli._empty_page_warning([5, 3, 4, 1, 3]),
+            "warning: no text extracted from pages 1, 3-5 "
+            "(no text layer; scanned or image-only PDFs produce no text)",
+        )
+
     def test_version_flag_prints_the_crate_version(self) -> None:
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
@@ -236,6 +277,53 @@ class LibraryDiscoveryTests(unittest.TestCase):
             self.assertIn("nope.so", str(caught.exception))
         finally:
             del os.environ["PDFMD_LIBRARY"]
+
+
+def _xref_pdf(body: bytes) -> bytes:
+    found = {}
+    for number in range(1, 200):
+        offset = body.find(f"{number} 0 obj".encode())
+        if offset >= 0:
+            found[number] = offset
+    max_id = max(found, default=0)
+    lines = [f"xref\n0 {max_id + 1}\n", "0000000000 65535 f \n"]
+    for number in range(1, max_id + 1):
+        if number in found:
+            lines.append(f"{found[number]:010d} 00000 n \n")
+        else:
+            lines.append("0000000000 00000 f \n")
+    lines.append(
+        f"trailer <</Size {max_id + 1}/Root 1 0 R>>\n"
+        f"startxref\n{len(body)}\n%%EOF\n"
+    )
+    return body + "".join(lines).encode()
+
+
+def _blank_pdf() -> bytes:
+    return _xref_pdf(
+        b"%PDF-1.4\n"
+        b"1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n"
+        b"2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n"
+        b"3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj\n"
+    )
+
+
+def _text_then_blank_pdf() -> bytes:
+    content = b"BT /F1 12 Tf (Hello) Tj ET"
+    body = (
+        b"%PDF-1.4\n"
+        b"1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n"
+        b"2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R 6 0 R]/Count 3>> endobj\n"
+        b"3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>"
+        b"/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj\n"
+        b"4 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj\n"
+        b"5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n"
+        b"6 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj\n"
+        + f"7 0 obj <</Length {len(content)}>>\nstream\n".encode()
+        + content
+        + b"\nendstream\nendobj\n"
+    )
+    return _xref_pdf(body)
 
 
 if __name__ == "__main__":

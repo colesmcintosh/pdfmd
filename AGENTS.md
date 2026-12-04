@@ -126,6 +126,12 @@ Faster without a crate beats cleaner with a crate.
 - `LZWDecode` and encrypted PDFs are unsupported by design. Return
   `PdfError` cleanly (`PdfError::Encrypted` for encryption); don't add
   stubs.
+- Scanned and image-only pages have no text layer and are not OCR'd.
+  `ConvertResult::empty_pages` lists their 1-based numbers. The CLI
+  prints that list on stderr and still exits 0. Markdown on stdout is
+  unchanged. The C ABI exposes the same list as `empty_pages` /
+  `empty_page_count` appended to `PdfmdResult`; `python/pdfmd/_binding.py`
+  mirrors those fields.
 - Damaged input degrades, it doesn't fail: `Document::load` falls back
   to `pdf/repair.rs` (full-file `N G obj` scan) when the xref chain is
   unusable or yields no pages, a broken object stream costs only its

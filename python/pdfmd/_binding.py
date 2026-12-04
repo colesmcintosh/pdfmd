@@ -38,6 +38,8 @@ class PdfmdResult(ctypes.Structure):
         ("error", ctypes.POINTER(ctypes.c_ubyte)),
         ("error_len", ctypes.c_size_t),
         ("owner", ctypes.c_void_p),
+        ("empty_pages", ctypes.POINTER(ctypes.c_size_t)),
+        ("empty_page_count", ctypes.c_size_t),
     ]
 
 

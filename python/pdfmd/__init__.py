@@ -66,17 +66,29 @@ class Image:
 
 
 class ConvertResult:
-    """Markdown plus any images extracted alongside it."""
+    """Markdown plus any images extracted alongside it.
 
-    __slots__ = ("markdown", "images")
+    ``empty_pages`` is the 1-based list of pages that yielded no text
+    (typical of a scan). Those pages add no text to ``markdown``. An
+    image link is still present when ``image_dir`` was set.
+    """
 
-    def __init__(self, markdown: str, images: List[Image]) -> None:
+    __slots__ = ("markdown", "images", "empty_pages")
+
+    def __init__(
+        self,
+        markdown: str,
+        images: List[Image],
+        empty_pages: Optional[List[int]] = None,
+    ) -> None:
         self.markdown = markdown
         self.images = images
+        self.empty_pages = list(empty_pages or [])
 
     def __repr__(self) -> str:
         return (
-            f"ConvertResult({len(self.markdown)} chars, {len(self.images)} images)"
+            f"ConvertResult({len(self.markdown)} chars, "
+            f"{len(self.images)} images, {len(self.empty_pages)} empty pages)"
         )
 
     def write_images(self, directory: StrPath) -> List[Path]:
@@ -114,7 +126,8 @@ def convert(
 
     ``page_breaks`` inserts a ``---`` rule between pages. ``image_dir`` is
     the directory name embedded in ``![](dir/img-NNN.ext)`` links; when it is
-    ``None`` images are ignored entirely.
+    ``None`` images are ignored entirely. ``empty_pages`` on the result lists
+    1-based pages that had no text layer.
     """
     # `bytes(...)` is a no-op for bytes input, and the cast below hands the
     # pointer over without a second copy of what may be a large file.
@@ -140,15 +153,23 @@ def convert(
             )
             for image in _image_views(payload)
         ]
+        empty_pages = _empty_pages(payload)
     finally:
         lib.pdfmd_result_free(result)
 
-    return ConvertResult(markdown, images)
+    return ConvertResult(markdown, images, empty_pages)
 
 
 def _image_views(payload: "_binding.PdfmdResult") -> Iterator["_binding.PdfmdImage"]:
     for index in range(payload.image_count):
         yield payload.images[index]
+
+
+def _empty_pages(payload: "_binding.PdfmdResult") -> List[int]:
+    count = int(payload.empty_page_count)
+    if count == 0 or not payload.empty_pages:
+        return []
+    return [int(payload.empty_pages[index]) for index in range(count)]
 
 
 def convert_file(

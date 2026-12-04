@@ -113,6 +113,7 @@ fn converts_page_without_contents_to_empty_markdown() {
         pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default()).expect("convert");
     assert!(out.markdown.trim().is_empty());
     assert!(out.images.is_empty());
+    assert_eq!(out.empty_pages, vec![1]);
 }
 
 #[test]
@@ -350,6 +351,42 @@ fn cli_propagates_pdf_error_for_garbage_input() {
     assert_cli_error([path.into()], "does not look like a PDF");
 }
 
+#[test]
+fn cli_warns_on_stderr_for_pages_with_no_text_and_leaves_stdout_alone() {
+    let tmp = tempdir();
+    let input = tmp.join("mixed.pdf");
+    std::fs::write(&input, text_then_blank_pdf()).unwrap();
+    let output = run_cli([input.into()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Hello"));
+    assert!(!stdout.contains("warning"));
+    assert!(
+        stderr.contains(
+            "warning: no text extracted from pages 2-3 \
+             (no text layer; scanned or image-only PDFs produce no text)"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cli_stays_quiet_when_every_page_has_text() {
+    let tmp = tempdir();
+    let input = tmp.join("text.pdf");
+    let pdf = flate_text_pdf(&zlib_stored(b"BT /F1 12 Tf (Hi) Tj ET"));
+    std::fs::write(&input, pdf).unwrap();
+    let output = run_cli([input.into()]);
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("no text extracted"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Hi"));
+}
+
 // ---- Tiny private tempdir helper (no extra dependency) --------------------
 
 fn tempdir() -> PathBuf {
@@ -392,6 +429,28 @@ fn build_xref_pdf(body: &[u8]) -> Vec<u8> {
     ));
     out.extend_from_slice(xref.as_bytes());
     out
+}
+
+fn text_then_blank_pdf() -> Vec<u8> {
+    let content = b"BT /F1 12 Tf (Hello) Tj ET";
+    let mut body = format!(
+        "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R 6 0 R]/Count 3>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj
+4 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+6 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+7 0 obj <</Length {}>>
+stream
+",
+        content.len()
+    )
+    .into_bytes();
+    body.extend_from_slice(content);
+    body.extend_from_slice(b"\nendstream\nendobj\n");
+    build_xref_pdf(&body)
 }
 
 fn flate_text_pdf(compressed: &[u8]) -> Vec<u8> {

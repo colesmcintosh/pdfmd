@@ -190,6 +190,43 @@ fn write_images(dir: &Path, images: &[ExtractedImage]) -> io::Result<()> {
     Ok(())
 }
 
+/// One stderr line for pages that yielded no text. `None` when every page
+/// had a text layer, so a normal conversion stays quiet.
+fn empty_page_warning(pages: &[usize]) -> Option<String> {
+    if pages.is_empty() {
+        return None;
+    }
+    let listed = format_page_ranges(pages);
+    let noun = if pages.len() == 1 { "page" } else { "pages" };
+    Some(format!(
+        "warning: no text extracted from {noun} {listed} \
+         (no text layer; scanned or image-only PDFs produce no text)"
+    ))
+}
+
+fn format_page_ranges(pages: &[usize]) -> String {
+    let mut ordered = pages.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let mut parts = Vec::new();
+    let mut index = 0;
+    while index < ordered.len() {
+        let start = ordered[index];
+        let mut end = start;
+        while index + 1 < ordered.len() && ordered[index + 1] == end + 1 {
+            index += 1;
+            end = ordered[index];
+        }
+        if start == end {
+            parts.push(start.to_string());
+        } else {
+            parts.push(format!("{start}-{end}"));
+        }
+        index += 1;
+    }
+    parts.join(", ")
+}
+
 #[cfg(not(test))]
 pub(crate) fn run() -> Result<(), String> {
     let Some(cli) = parse_args().map_err(|e| format!("{e}\n\n{HELP}"))? else {
@@ -220,6 +257,10 @@ fn execute(cli: Cli) -> Result<(), String> {
         image_dir: image_dir_str,
     };
     let result = convert_pdf_to_markdown(&bytes, &opts).map_err(|e| e.to_string())?;
+
+    if let Some(warning) = empty_page_warning(&result.empty_pages) {
+        eprintln!("{warning}");
+    }
 
     if let Some(dir) = cli.extract_images.as_deref() {
         write_images(dir, &result.images)
@@ -510,5 +551,26 @@ mod tests {
         write_images(&tmp, &[]).unwrap();
         assert!(tmp.exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn empty_page_warning_is_quiet_when_every_page_has_text() {
+        assert_eq!(empty_page_warning(&[]), None);
+    }
+
+    #[test]
+    fn empty_page_warning_names_pages_and_collapses_ranges() {
+        let one = empty_page_warning(&[2]).unwrap();
+        assert_eq!(
+            one,
+            "warning: no text extracted from page 2 \
+             (no text layer; scanned or image-only PDFs produce no text)"
+        );
+        let many = empty_page_warning(&[5, 3, 4, 1, 3]).unwrap();
+        assert_eq!(
+            many,
+            "warning: no text extracted from pages 1, 3-5 \
+             (no text layer; scanned or image-only PDFs produce no text)"
+        );
     }
 }
