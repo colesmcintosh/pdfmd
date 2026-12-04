@@ -1,3 +1,11 @@
+## Highlights
+
+<!-- pdfmd:highlights -->
+What changed in this release is filled in from pull requests merged
+since the previous tag when the release workflow creates the GitHub
+release. Replace this paragraph when writing the notes by hand.
+<!-- /pdfmd:highlights -->
+
 ## Install
 
 From crates.io, with Rust 1.70 or newer:

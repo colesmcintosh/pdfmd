@@ -55,6 +55,29 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _empty_page_warning(pages: List[int]) -> Optional[str]:
+    """Match the Rust CLI's stderr line. ``None`` when every page had text."""
+    if not pages:
+        return None
+    ordered = sorted(set(pages))
+    parts: List[str] = []
+    index = 0
+    while index < len(ordered):
+        start = ordered[index]
+        end = start
+        while index + 1 < len(ordered) and ordered[index + 1] == end + 1:
+            index += 1
+            end = ordered[index]
+        parts.append(str(start) if start == end else f"{start}-{end}")
+        index += 1
+    noun = "page" if len(ordered) == 1 else "pages"
+    listed = ", ".join(parts)
+    return (
+        f"warning: no text extracted from {noun} {listed} "
+        "(no text layer; scanned or image-only PDFs produce no text)"
+    )
+
+
 def _read(source: str, stdin: BinaryIO) -> bytes:
     if source == "-":
         return stdin.read()
@@ -92,6 +115,10 @@ def main(
     except PdfError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+
+    warning = _empty_page_warning(result.empty_pages)
+    if warning:
+        print(warning, file=sys.stderr)
 
     try:
         if args.extract_images:

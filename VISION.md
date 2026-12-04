@@ -78,6 +78,7 @@ If a change needs a crate to go faster, it is the wrong change.
   HTTP clients, async runtimes).
 - Become a general PDF toolkit, renderer, or editor.
 - Support encryption or `LZWDecode`.
+- OCR scanned or image-only pages. Those PDFs have no text layer.
 - Chase pixel-perfect layout for forms, invoices, or complex math.
 - Grow a plugin system, config format, or markdown dialect of our own.
 

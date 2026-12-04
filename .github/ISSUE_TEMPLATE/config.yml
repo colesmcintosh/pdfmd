@@ -6,3 +6,6 @@ contact_links:
   - name: Project vision
     url: https://github.com/colesmcintosh/pdfmd/blob/main/VISION.md
     about: Zero runtime dependencies. Encrypted PDFs and LZWDecode are non-goals.
+  - name: Security report
+    url: https://github.com/colesmcintosh/pdfmd/security/advisories/new
+    about: Report a vulnerability in private. pdfmd parses untrusted PDF input.

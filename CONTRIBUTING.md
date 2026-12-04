@@ -45,7 +45,11 @@ Bump `version` and tag the new value.
    should be hand-written, which is how v0.1.0–v0.3.0 were cut. The
    workflow uploads the archives and `SHA256SUMS` onto that release
    and does not replace the body. If no release exists yet, it creates
-   one from [`.github/release-notes.md`](.github/release-notes.md).
+   one from [`.github/release-notes.md`](.github/release-notes.md). The
+   Highlights block in that file is filled from pull requests merged
+   since the previous tag (GitHub's generate-notes API). The Install
+   section stays as written. A hand-written release should replace the
+   placeholder between the `pdfmd:highlights` markers.
 
 ### crates.io
 

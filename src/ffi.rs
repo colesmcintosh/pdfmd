@@ -47,6 +47,11 @@ pub struct PdfmdResult {
     /// Opaque handle owning every buffer above. Do not dereference; pass the
     /// whole result back to [`pdfmd_result_free`].
     owner: *mut c_void,
+    /// 1-based page numbers that produced no text. Null when
+    /// `empty_page_count` is 0. Appended so the fields above keep their
+    /// offsets for callers built against an older header.
+    pub empty_pages: *const usize,
+    pub empty_page_count: usize,
 }
 
 /// Backing storage for the pointers in a [`PdfmdResult`]. Boxed before any
@@ -56,6 +61,7 @@ struct Owned {
     text: String,
     images: Vec<ExtractedImage>,
     views: Vec<PdfmdImage>,
+    empty_pages: Vec<usize>,
 }
 
 /// The crate version as a NUL-terminated C string.
@@ -112,7 +118,7 @@ pub unsafe extern "C" fn pdfmd_convert(
     };
 
     match convert_pdf_to_markdown(input, &opts) {
-        Ok(result) => success(result.markdown, result.images),
+        Ok(result) => success(result.markdown, result.images, result.empty_pages),
         Err(e) => failure(e.to_string()),
     }
 }
@@ -132,12 +138,17 @@ pub unsafe extern "C" fn pdfmd_result_free(result: *mut PdfmdResult) {
     drop(Box::from_raw(result.owner as *mut Owned));
 }
 
-fn success(markdown: String, images: Vec<ExtractedImage>) -> *mut PdfmdResult {
+fn success(
+    markdown: String,
+    images: Vec<ExtractedImage>,
+    empty_pages: Vec<usize>,
+) -> *mut PdfmdResult {
     // Box first: the pointers below have to name the final heap addresses.
     let mut owned = Box::new(Owned {
         text: markdown,
         images,
         views: Vec::new(),
+        empty_pages,
     });
     owned.views = owned
         .images
@@ -157,6 +168,12 @@ fn success(markdown: String, images: Vec<ExtractedImage>) -> *mut PdfmdResult {
     } else {
         owned.views.as_ptr()
     };
+    // An empty `Vec` still yields a dangling non-null pointer.
+    let (empty_pages, empty_page_count) = if owned.empty_pages.is_empty() {
+        (std::ptr::null(), 0)
+    } else {
+        (owned.empty_pages.as_ptr(), owned.empty_pages.len())
+    };
     let result = PdfmdResult {
         markdown: owned.text.as_ptr(),
         markdown_len: owned.text.len(),
@@ -165,6 +182,8 @@ fn success(markdown: String, images: Vec<ExtractedImage>) -> *mut PdfmdResult {
         error: std::ptr::null(),
         error_len: 0,
         owner: Box::into_raw(owned) as *mut c_void,
+        empty_pages,
+        empty_page_count,
     };
     Box::into_raw(Box::new(result))
 }
@@ -174,6 +193,7 @@ fn failure(message: String) -> *mut PdfmdResult {
         text: message,
         images: Vec::new(),
         views: Vec::new(),
+        empty_pages: Vec::new(),
     });
     let result = PdfmdResult {
         markdown: std::ptr::null(),
@@ -183,6 +203,8 @@ fn failure(message: String) -> *mut PdfmdResult {
         error: owned.text.as_ptr(),
         error_len: owned.text.len(),
         owner: Box::into_raw(owned) as *mut c_void,
+        empty_pages: std::ptr::null(),
+        empty_page_count: 0,
     };
     Box::into_raw(Box::new(result))
 }
@@ -224,6 +246,8 @@ mod tests {
             assert!(error.is_none());
             assert!(markdown.unwrap().ends_with('\n'));
             assert_eq!((*result).image_count, 0);
+            assert_eq!((*result).empty_page_count, 0);
+            assert!((*result).empty_pages.is_null());
             pdfmd_result_free(result);
         }
     }
@@ -255,6 +279,8 @@ mod tests {
             let (markdown, error) = parts(result);
             assert!(markdown.is_none());
             assert_eq!(error.unwrap(), crate::Error::NotPdf.to_string());
+            assert_eq!((*result).empty_page_count, 0);
+            assert!((*result).empty_pages.is_null());
             pdfmd_result_free(result);
         }
     }
@@ -294,5 +320,26 @@ mod tests {
     #[test]
     fn result_free_ignores_null() {
         unsafe { pdfmd_result_free(std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn convert_reports_pages_with_no_text() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+";
+        let bytes = crate::pdf::test_pdf::build_xref_pdf(pdf);
+        unsafe {
+            let result = pdfmd_convert(bytes.as_ptr(), bytes.len(), false, std::ptr::null());
+            let (markdown, error) = parts(result);
+            assert!(error.is_none());
+            assert!(markdown.unwrap().trim().is_empty());
+            assert_eq!((*result).empty_page_count, 1);
+            let pages = std::slice::from_raw_parts((*result).empty_pages, 1);
+            assert_eq!(pages, &[1]);
+            pdfmd_result_free(result);
+        }
     }
 }

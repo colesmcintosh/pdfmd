@@ -16,7 +16,11 @@ name: Release
 # Pushing the tag is the trigger. If a GitHub release for that tag
 # already exists (notes written by hand, which is how v0.1–v0.3 were
 # cut), the workflow only uploads archives and does not replace the
-# body. PyPI is not a target: the project name there is taken.
+# body. When this workflow creates the release, it fills the Highlights
+# block in .github/release-notes.md from GitHub's generate-notes API
+# (pull requests merged since the previous tag) and keeps the Install
+# section from that file. PyPI is not a target: the project name there
+# is taken.
 
 on:
   push:
@@ -139,11 +143,27 @@ jobs:
             gh release upload "$tag" dist/pdfmd-*.tar.gz dist/pdfmd-*.zip dist/SHA256SUMS --clobber
             exit 0
           fi
+          highlights=$(mktemp)
+          notes=$(mktemp)
+          # Pull requests merged since the previous tag. A failure leaves
+          # the placeholder in the notes; the archives still publish.
+          if ! gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f "tag_name=${tag}" \
+            --jq .body >"$highlights"; then
+            echo "could not generate highlights; leaving the placeholder" >&2
+            : >"$highlights"
+          elif [ "$(tr -d '[:space:]' <"$highlights")" = "null" ]; then
+            : >"$highlights"
+          fi
+          bash .github/scripts/fill-release-notes.sh "$highlights" >"$notes"
           args=(
             release create "$tag"
             dist/pdfmd-*.tar.gz dist/pdfmd-*.zip dist/SHA256SUMS
             --title "pdfmd ${tag}"
-            --notes-file .github/release-notes.md
+            --notes-file "$notes"
           )
           case "$version" in
             *-*) args+=(--prerelease) ;;
