@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Releases before 0.5.0 are the `v*` git tags. This file starts at 0.5.0,
+covering changes since `v0.4.1`.
+
+## [Unreleased]
+
+## [0.5.0] - 2026-12-04
+
+### Added
+
+- `ConvertResult.empty_pages` lists the 1-based page numbers that produced no extracted text. A scanned or image-only page is included and contributes no text to the Markdown. With image extraction on, a Markdown image link for that page is still written; image sentinels are not treated as a text layer. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- The Rust CLI and `python -m pdfmd` print one stderr line when any page had no text layer, and still exit 0. Example: `warning: no text extracted from pages 2-3 (no text layer; scanned or image-only PDFs produce no text)`. Consecutive numbers collapse into ranges. A document whose pages all have text stays quiet. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- The C ABI appends `empty_pages` and `empty_page_count` to `PdfmdResult` (a null pointer when the count is 0), so earlier field offsets stay the same. Python `ConvertResult.empty_pages` mirrors that list; the constructor defaults the new argument to an empty list. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- README badges for the crates.io version and docs.rs. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- README install steps for a prebuilt CLI archive that check `SHA256SUMS` before unpacking, including macOS `shasum` and Windows `Get-FileHash`. The binaries stay unsigned; the checksum shows the archive matches the GitHub release. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- `SECURITY.md`. Vulnerabilities go through GitHub private vulnerability reporting. The file notes that pdfmd parses untrusted PDF input. The issue-template config links to the same advisory form. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- When the release workflow creates a GitHub release, it fills the Highlights block in `.github/release-notes.md` from pull requests merged since the previous tag (GitHub's generate-notes API, via `.github/scripts/fill-release-notes.sh`). An existing release body is left as written, and only the archives are uploaded. If note generation fails, the placeholder stays and the archives still publish. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+
+### Changed
+
+- README and `VISION.md` state that pdfmd targets born-digital PDFs with a text layer. A scanned or image-only page produces no text, and OCR is out of scope. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- The corpus Token F1 and NID figures are tied to Poppler `pdftotext -layout` on the Apple Silicon machine already named in that section. Reproduction uses the `quality` harness against `pdftotext` when it is on `PATH`, and `hyperfine` for wall time. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+- `actions/download-artifact` 4.3.0 → 8.0.2 in the release workflow. ([#62](https://github.com/colesmcintosh/pdfmd/pull/62))
+- `actions/upload-artifact` 4.6.2 → 7.0.2 in the release workflow. ([#63](https://github.com/colesmcintosh/pdfmd/pull/63))
+
+### Removed
+
+- The unattributed "Published comparison targets" table. Those timings named no tool, corpus, or machine. ([#71](https://github.com/colesmcintosh/pdfmd/pull/71))
+
+[Unreleased]: https://github.com/colesmcintosh/pdfmd/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/colesmcintosh/pdfmd/compare/v0.4.1...v0.5.0

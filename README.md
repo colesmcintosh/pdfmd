@@ -28,7 +28,7 @@ Tagged releases also attach CLI binaries and `SHA256SUMS`. The binaries are **un
 
 ```sh
 # Replace VERSION and ARCHIVE. The tag is v plus the version.
-VERSION=0.4.1
+VERSION=0.5.0
 ARCHIVE=pdfmd-x86_64-unknown-linux-musl.tar.gz
 BASE="https://github.com/colesmcintosh/pdfmd/releases/download/v${VERSION}"
 curl -fsSL -o "$ARCHIVE" "${BASE}/${ARCHIVE}"
