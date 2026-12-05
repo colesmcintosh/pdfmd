@@ -186,4 +186,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 
 ## Contributing & License
 
-Development rules and release steps live in [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports use [GitHub private vulnerability reporting](SECURITY.md). Licensed under [MIT](LICENSE).
+For a first PR, start with the [first-contribution guide](CONTRIBUTING.md#first-contribution).
+Full project rules and release steps are in [`AGENTS.md`](AGENTS.md) and
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports use [GitHub private vulnerability reporting](SECURITY.md).
+Licensed under [MIT](LICENSE).
