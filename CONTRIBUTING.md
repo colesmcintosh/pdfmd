@@ -13,6 +13,30 @@ cargo run --release --bin profile --features dev-harness
 cargo run --release --bin quality --features dev-harness -- audit tests/fixtures/sample.pdf
 ```
 
+## First contribution
+
+1. Start with an open [good first issue](https://github.com/colesmcintosh/pdfmd/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+   or [help wanted issue](https://github.com/colesmcintosh/pdfmd/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+   Read [VISION.md](VISION.md) first: runtime crates, encryption, `LZWDecode`, OCR, and
+   general PDF-toolkit work are outside the project scope.
+2. Keep the project rules in mind: `[dependencies]` stays empty; use only Rust
+   1.70-compatible language and standard-library features; add tests for new code; and
+   do not push to `main`.
+3. Before opening a PR, run:
+
+   ```sh
+   cargo fmt --all --check
+   cargo clippy --all-targets --all-features -- -D warnings
+   cargo test --all-targets --all-features
+   ```
+
+4. `profile`, `quality`, and `opendataloader` are development harnesses and require
+   `--features dev-harness`. Follow [AGENTS.md](AGENTS.md) for the code layout and
+   detailed review rules. Use the [bug](.github/ISSUE_TEMPLATE/bug.yml),
+   [feature](.github/ISSUE_TEMPLATE/feature.yml), or
+   [performance](.github/ISSUE_TEMPLATE/performance.yml) issue form when needed, and
+   the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for your PR.
+
 ## Releasing
 
 Releases are git tags. [`.github/workflows/release.yml`](.github/workflows/release.yml)
