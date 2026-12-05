@@ -3,7 +3,7 @@
 [![CI](https://github.com/colesmcintosh/pdfmd/actions/workflows/ci.yml/badge.svg)](https://github.com/colesmcintosh/pdfmd/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/pdfmd)](https://crates.io/crates/pdfmd)
 [![docs.rs](https://docs.rs/pdfmd/badge.svg)](https://docs.rs/pdfmd)
-[![Coverage](https://img.shields.io/badge/coverage-99%25-brightgreen)](#testing--quality)
+[![Coverage](https://img.shields.io/badge/coverage-98.9%25-brightgreen)](#testing--quality)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-1.70%2B-blue)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -152,7 +152,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-554 Rust tests (453 library unit + 26 CLI + 26 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+554 Rust tests (453 library unit + 26 CLI + 26 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **98.9% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). CI enforces a 98.5% line-coverage floor with the same dev-harness exclusion.
 
 ```sh
 cargo test --all-targets --all-features
