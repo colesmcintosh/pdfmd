@@ -50,9 +50,22 @@ cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
-Pages with no text layer are omitted from the Markdown. Their page numbers are printed on stderr, and the process still exits 0.
-
 Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID.
+
+### Exit status and errors
+
+`pdfmd` exits with status 0 on success, including `--help` and `--version`. Pages without a text layer are omitted from the Markdown and listed in a warning on stderr. This warning also leaves the exit status at 0.
+
+A failure exits with status 1 and writes the diagnostic to stderr, so `pdfmd in.pdf > out.md` keeps error messages out of the Markdown. Check the exit status before using the redirected file.
+
+| Failure | When it happens |
+| --- | --- |
+| Arguments | An option is unknown, a required value or input is missing, or an extra input is given. |
+| Input file | The file is missing or cannot be read. |
+| PDF parsing | The input is not a PDF. |
+| Output path | The Markdown file or extracted images cannot be written to the requested `--output` path or `--extract-images` directory. |
+| Output pipe | Writing to stdout fails because the reader closed the pipe. |
+| URL input | `curl` cannot be found on `PATH` or the fetch fails. |
 
 ## Library
 
