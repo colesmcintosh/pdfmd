@@ -49,7 +49,7 @@ cargo test --all-targets --all-features       # full suite, including harnesses
 cargo fmt --all --check                       # CI gate
 cargo clippy --all-targets --all-features -- -D warnings
 RUSTFLAGS="-D warnings" cargo build           # what CI compiles with
-cargo llvm-cov --summary-only --ignore-filename-regex 'src/bin/'
+cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/' --fail-under-lines 98.5
 cargo run --release --bin profile --features dev-harness
 cargo build --release && \
   python -m unittest discover -s python/tests # Python bindings
@@ -168,7 +168,10 @@ Faster without a crate beats cleaner with a crate.
   split: `curl` in Rust, `urllib` in Python.
 - Coverage under `--all-targets` under-reports `src/ffi.rs`: the cdylib's
   never-executed copy of the exported symbols is merged in. Check the
-  module with `cargo llvm-cov --lib`.
+  module with `cargo llvm-cov --lib`. The CI coverage job enforces a 98.5%
+  total line floor with `--ignore-filename-regex 'src/bin/'`; current `main`
+  measures about 98.9%, and the slightly lower floor leaves room for this
+  platform- and ffi-reporting variation without hiding a large regression.
 
 ## Decision guide
 
