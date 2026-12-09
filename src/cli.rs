@@ -1,5 +1,3 @@
-#[cfg(not(test))]
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +14,7 @@ USAGE:
 ARGS:
     <INPUT>    Path to the input PDF file, an http(s):// URL, or \"-\"
                to read from stdin. URLs are fetched via the `curl`
-               command on PATH.
+               command on PATH. Use -- before an input that begins with a dash.
 
 OPTIONS:
     -o, --output <FILE>             Write Markdown to FILE instead of stdout.
@@ -35,7 +33,7 @@ struct Cli {
     extract_images: Option<PathBuf>,
 }
 
-/// A lightweight argv parser: enough for our four flags, no dependency.
+/// A lightweight argv parser: enough for the supported flags, no dependency.
 /// Returns `Ok(None)` after handling `--help` / `--version`, in which case
 /// the binary exits successfully without doing any work.
 #[cfg(not(test))]
@@ -45,49 +43,52 @@ fn parse_args() -> Result<Option<Cli>, String> {
     let mut page_breaks = false;
     let mut extract_images: Option<PathBuf> = None;
 
+    let mut options_ended = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
-            print!("{HELP}");
-            return Ok(None);
-        } else if arg == OsStr::new("-V") || arg == OsStr::new("--version") {
-            println!("pdfmd {}", env!("CARGO_PKG_VERSION"));
-            return Ok(None);
-        } else if arg == OsStr::new("--page-breaks") {
-            page_breaks = true;
-        } else if arg == OsStr::new("-o") || arg == OsStr::new("--output") {
-            let v = args
-                .next()
-                .ok_or_else(|| "missing value for --output".to_string())?;
-            output = Some(PathBuf::from(v));
-        } else if arg == OsStr::new("--extract-images") {
-            let v = args
-                .next()
-                .ok_or_else(|| "missing value for --extract-images".to_string())?;
-            extract_images = Some(PathBuf::from(v));
-        } else {
-            // Flags are always valid UTF-8; a path that isn't can only be the
-            // positional input.
-            if let Some(s) = arg.to_str() {
-                if let Some(rest) = s.strip_prefix("--output=") {
-                    output = Some(PathBuf::from(rest));
-                    continue;
-                }
-                if let Some(rest) = s.strip_prefix("--extract-images=") {
-                    extract_images = Some(PathBuf::from(rest));
-                    continue;
-                }
-                if s.starts_with("--") || (s.starts_with('-') && s != "-") {
-                    return Err(format!("unknown flag: {s}"));
+        // Flags are UTF-8. A non-UTF-8 argument can only be an input path.
+        let option = if options_ended { None } else { arg.to_str() };
+        match option {
+            Some("--") => options_ended = true,
+            Some("-h" | "--help") => {
+                print!("{HELP}");
+                return Ok(None);
+            }
+            Some("-V" | "--version") => {
+                println!("pdfmd {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            Some("--page-breaks") => page_breaks = true,
+            Some("-o" | "--output") => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --output".to_string())?;
+                output = Some(PathBuf::from(value));
+            }
+            Some("--extract-images") => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --extract-images".to_string())?;
+                extract_images = Some(PathBuf::from(value));
+            }
+            Some(flag) if flag.starts_with('-') && flag != "-" => {
+                if let Some(value) = flag.strip_prefix("--output=") {
+                    output = Some(PathBuf::from(value));
+                } else if let Some(value) = flag.strip_prefix("--extract-images=") {
+                    extract_images = Some(PathBuf::from(value));
+                } else {
+                    return Err(format!("unknown flag: {flag}"));
                 }
             }
-            if input.is_some() {
-                return Err(format!(
-                    "unexpected positional argument: {}",
-                    arg.to_string_lossy()
-                ));
+            _ => {
+                if input.is_some() {
+                    return Err(format!(
+                        "unexpected positional argument: {}",
+                        arg.to_string_lossy()
+                    ));
+                }
+                input = Some(PathBuf::from(arg));
             }
-            input = Some(PathBuf::from(arg));
         }
     }
 
