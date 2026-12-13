@@ -45,6 +45,7 @@ Other archives: `pdfmd-aarch64-unknown-linux-musl.tar.gz`, `pdfmd-x86_64-apple-d
 pdfmd input.pdf                             # markdown to stdout
 pdfmd input.pdf -o out.md                   # write to file
 pdfmd input.pdf --page-breaks               # insert `---` between pages
+pdfmd -- -report.pdf                       # convert a filename starting with a dash
 pdfmd input.pdf --extract-images figs -o out.md
 cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH

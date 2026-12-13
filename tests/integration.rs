@@ -165,6 +165,37 @@ fn cli_writes_markdown_to_file() {
 }
 
 #[test]
+fn cli_converts_a_file_after_end_of_options() {
+    assert!(!assert_cli_ok(["--".into(), reference_pdf().into()]).is_empty());
+}
+
+#[test]
+fn cli_converts_a_dash_prefixed_file_after_end_of_options() {
+    let tmp = tempdir();
+    std::fs::copy(reference_pdf(), tmp.join("-dash.pdf")).expect("copy fixture");
+    let output = Command::new(binary())
+        .current_dir(&tmp)
+        .args(["--", "-dash.pdf"])
+        .output()
+        .expect("spawn");
+    std::fs::remove_dir_all(tmp).expect("remove temporary fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.stdout.is_empty());
+}
+
+#[test]
+fn cli_rejects_extra_inputs_after_end_of_options() {
+    assert_cli_error(
+        ["--", "a.pdf", "b.pdf"].map(OsString::from),
+        "unexpected positional argument: b.pdf",
+    );
+}
+
+#[test]
 fn cli_converts_multi_block_stored_flate_pdf() {
     let tmp = tempdir();
     let input = tmp.join("multi-block.pdf");
@@ -179,22 +210,24 @@ fn cli_converts_multi_block_stored_flate_pdf() {
 #[test]
 fn cli_streams_from_stdin_to_stdout() {
     let bytes = std::fs::read(reference_pdf()).expect("read fixture");
-    let mut child = Command::new(binary())
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn");
-    use std::io::Write;
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(&bytes)
-        .expect("write stdin");
-    let output = child.wait_with_output().expect("wait");
-    assert!(output.status.success());
-    assert!(!output.stdout.is_empty());
+    for args in [&["-"][..], &["--", "-"][..]] {
+        let mut child = Command::new(binary())
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        use std::io::Write;
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(&bytes)
+            .expect("write stdin");
+        let output = child.wait_with_output().expect("wait");
+        assert!(output.status.success());
+        assert!(!output.stdout.is_empty());
+    }
 }
 
 #[cfg(unix)]
