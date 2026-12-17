@@ -110,6 +110,15 @@ The Windows build links the CRT statically. Nothing is code-signed.
 The release is built with the runner's stable toolchain, not with the
 1.70 MSRV. 1.70 is the floor for people compiling from source.
 
+### Homebrew
+
+After publishing a stable release, update the version and both download URLs
+in [`Formula/pdfmd.rb`](Formula/pdfmd.rb). Copy both macOS archive hashes
+from that release's `SHA256SUMS` into the matching architecture blocks.
+On macOS, run
+`brew test colesmcintosh/pdfmd/pdfmd` after installing the updated formula
+from the tap.
+
 ### PyPI
 
 Do not publish the Python package. The `pdfmd` name on PyPI belongs to
