@@ -22,6 +22,17 @@ cargo install pdfmd          # crates.io
 cargo install --path .       # from a checkout
 ```
 
+### Homebrew on macOS
+
+```sh
+brew tap colesmcintosh/pdfmd https://github.com/colesmcintosh/pdfmd
+brew install colesmcintosh/pdfmd/pdfmd
+pdfmd --version
+```
+
+The formula installs the unsigned release binary for Apple Silicon or Intel.
+Homebrew verifies the archive against the SHA-256 pinned in the formula.
+
 ### Prebuilt binary
 
 Tagged releases also attach CLI binaries and `SHA256SUMS`. The binaries are **unsigned**; the checksum only shows that the archive matches the GitHub release. Linux archives are static musl (`x86_64` and `aarch64`). macOS archives target 11 or newer (`x86_64` and `arm64`). The Windows archive is `x86_64` MSVC with the CRT linked statically.
