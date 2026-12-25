@@ -477,6 +477,8 @@ struct Cell {
     x0: f32,
     x1: f32,
     text: String,
+    // Table detection measures the source text, excluding generated tags.
+    markup_len: usize,
 }
 
 struct Row {
@@ -588,7 +590,7 @@ fn table_rows(lines: &[VLine<'_>]) -> Vec<Row> {
         let fits = if cells.len() >= 2 {
             is_table_row(&cells)
         } else {
-            !rows.is_empty() && cells.len() == 1 && short_cell(&cells[0].text)
+            !rows.is_empty() && cells.len() == 1 && short_cell(&cells[0])
         };
         if !fits {
             break;
@@ -656,13 +658,13 @@ fn is_table_row(row: &[Cell]) -> bool {
     if row.len() < 2 {
         return false;
     }
-    if !row.iter().all(|c| short_cell(&c.text)) {
+    if !row.iter().all(short_cell) {
         return false;
     }
     if row.len() == 2 {
         let gap = row[1].x0 - row[0].x0;
         // A page-level column gutter with long-ish cells is prose, not a table.
-        if gap > 90.0 && row.iter().any(|c| c.text.len() > 20) {
+        if gap > 90.0 && row.iter().any(|c| c.text.len() - c.markup_len > 20) {
             return false;
         }
         // `3.1  Datasets`: a section number set off by an em quad.
@@ -691,9 +693,9 @@ fn is_equation_number(t: &str) -> bool {
     !digits.is_empty() && digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn short_cell(t: &str) -> bool {
-    let t = t.trim();
-    t.len() <= 48 && t.split_whitespace().count() <= 8
+fn short_cell(cell: &Cell) -> bool {
+    let t = cell.text.trim();
+    t.len() - cell.markup_len <= 48 && t.split_whitespace().count() <= 8
 }
 
 fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
@@ -704,13 +706,22 @@ fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
         .map(|s| s.font_size)
         .fold(12.0f32, f32::max)
         .max(1.0);
-    for span in line.spans.iter().filter(|s| s.kind == SpanKind::Text) {
+    for (i, span) in line.spans.iter().enumerate() {
+        if span.kind != SpanKind::Text {
+            continue;
+        }
         if let Some(last) = cells.last_mut() {
             if span.x - last.x1 < size * 0.6 {
                 if span.space_before && !last.text.ends_with(' ') {
                     last.text.push(' ');
                 }
-                last.text.push_str(&span.text);
+                if let Some(tags) = super::script_tags(line.spans[i - 1], span, line.y) {
+                    let start = last.text.len();
+                    super::push_script(&mut last.text, &span.text, tags);
+                    last.markup_len += last.text.len() - start - span.text.len();
+                } else {
+                    last.text.push_str(&span.text);
+                }
                 last.x1 = last.x1.max(span.x + span.width);
                 continue;
             }
@@ -719,6 +730,7 @@ fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
             x0: span.x,
             x1: span.x + span.width,
             text: span.text.clone(),
+            markup_len: 0,
         });
     }
     cells

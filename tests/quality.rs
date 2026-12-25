@@ -1079,8 +1079,16 @@ fn borderless_table_keeps_superscripts_on_same_row() {
     let tables = parse_tables(&md);
     assert_eq!(tables.len(), 1, "{md}");
     assert_eq!(tables[0].rows.len(), 2, "{:?}", tables[0]);
-    assert!(tables[0].rows[0][1].contains("1018"), "{:?}", tables[0]);
-    assert!(tables[0].rows[1][1].contains("1019"), "{:?}", tables[0]);
+    assert!(
+        tables[0].rows[0][1].contains("10<sup>18</sup>"),
+        "{:?}",
+        tables[0]
+    );
+    assert!(
+        tables[0].rows[1][1].contains("10<sup>19</sup>"),
+        "{:?}",
+        tables[0]
+    );
 }
 
 #[test]

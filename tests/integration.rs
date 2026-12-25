@@ -464,6 +464,35 @@ fn build_xref_pdf(body: &[u8]) -> Vec<u8> {
     out
 }
 
+#[test]
+fn preserves_shifted_digits_but_leaves_baseline_numbers_alone() {
+    let content = "BT /F1 12 Tf 20 100 Td (Value 10) Tj q /F1 8 Tf 4 Ts (20) Tj Q \
+        /F1 12 Tf ( and H) Tj /F1 8 Tf -3 Ts (2) Tj \
+        /F1 12 Tf 0 Ts (O in 20) Tj /F1 8 Tf (26) Tj ET";
+    let body = format!(
+        "%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 4 0 R>>>>/MediaBox[0 0 300 200]/Contents 5 0 R>> endobj
+4 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+5 0 obj <</Length {}>>
+stream
+{content}
+endstream
+endobj
+",
+        content.len()
+    );
+    let pdf = build_xref_pdf(body.as_bytes());
+    let md = pdfmd::convert_pdf_to_markdown(&pdf, &Default::default())
+        .unwrap()
+        .markdown;
+    assert!(
+        md.contains("Value 10<sup>20</sup> and H<sub>2</sub>O in 2026"),
+        "{md}"
+    );
+}
+
 fn text_then_blank_pdf() -> Vec<u8> {
     let content = b"BT /F1 12 Tf (Hello) Tj ET";
     let mut body = format!(
