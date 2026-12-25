@@ -569,12 +569,56 @@ fn continue_emphasis(out: &mut String, wrap: &str) -> bool {
     true
 }
 
+// Only attach to a nearby base on the same line. A font change alone
+// (e.g. a small digit in a heading) is not evidence of a script.
+fn script_tags(base: &Span, s: &Span, baseline: f32) -> Option<(&'static str, &'static str)> {
+    let size = base.font_size;
+    let shift = s.y - baseline;
+    let gap = s.x - (base.x + base.width);
+    if base.kind != SpanKind::Text
+        || s.space_before
+        || s.font_size > size * 0.85
+        || (base.y - baseline).abs() > size * 0.1
+        || !(0.15..0.45).contains(&(shift.abs() / size))
+        || gap.abs() > size * 0.35
+        || s.text.trim().is_empty()
+    {
+        return None;
+    }
+    Some(if shift > 0.0 {
+        ("<sup>", "</sup>")
+    } else {
+        ("<sub>", "</sub>")
+    })
+}
+
+fn push_script(out: &mut String, text: &str, (open, close): (&str, &str)) {
+    out.push_str(open);
+    // Keep literal symbols (including bold footnote stars) inside the tag.
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '*' => out.push_str("&#42;"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str(close);
+}
+
 fn style_line(line: &VLine<'_>) -> String {
     let mut out = String::new();
-    for s in &line.spans {
+    for (i, s) in line.spans.iter().enumerate() {
         if s.kind == SpanKind::Image {
             push_image_mark(&mut out, &s.text);
             continue;
+        }
+        if i > 0 {
+            if let Some(tags) = script_tags(line.spans[i - 1], s, line.y) {
+                push_script(&mut out, &s.text, tags);
+                continue;
+            }
         }
         push_span(&mut out, s, true);
     }
@@ -816,7 +860,7 @@ mod tests {
             text: text.into(),
             x,
             y,
-            width: text.len() as f32 * size * 0.5,
+            width: text.chars().count() as f32 * size * 0.5,
             height: size,
             font_size: size,
             bold: false,
@@ -1277,6 +1321,30 @@ mod tests {
     }
 
     #[test]
+    fn script_symbols_are_literal_even_in_bold_text() {
+        let base = sp("A", 0.0, 100.0, 12.0);
+        let note = styled(sp("*<&>", 6.0, 103.0, 8.0), true, false);
+        let line = VLine {
+            y: 100.0,
+            col: 0,
+            spans: vec![&base, &note],
+        };
+        assert_eq!(style_line(&line), "A<sup>&#42;&lt;&amp;&gt;</sup>");
+    }
+
+    #[test]
+    fn scripts_require_a_nearby_base_and_a_clear_shift() {
+        let base = sp("H", 0.0, 100.0, 12.0);
+        let tags = |x, y, size| script_tags(&base, &sp("2", x, y, size), 100.0);
+        assert_eq!(tags(6.0, 103.0, 8.0), Some(("<sup>", "</sup>")));
+        assert_eq!(tags(6.0, 97.0, 8.0), Some(("<sub>", "</sub>")));
+        assert_eq!(tags(6.0, 100.0, 8.0), None);
+        assert_eq!(tags(6.0, 100.5, 8.0), None);
+        assert_eq!(tags(6.0, 103.0, 12.0), None);
+        assert_eq!(tags(60.0, 103.0, 8.0), None);
+    }
+
+    #[test]
     fn superscripts_join_their_line() {
         let md = page_of(vec![
             sp("Model", 20.0, 700.0, 10.0),
@@ -1288,8 +1356,8 @@ mod tests {
             sp("2.3 · 10", 200.0, 672.0, 10.0),
             sp("19", 240.0, 675.6, 7.0),
         ]);
-        assert!(md.contains("| Base | 3.3 · 1018 |"), "{md}");
-        assert!(md.contains("| Big | 2.3 · 1019 |"), "{md}");
+        assert!(md.contains("| Base | 3.3 · 10<sup>18</sup> |"), "{md}");
+        assert!(md.contains("| Big | 2.3 · 10<sup>19</sup> |"), "{md}");
     }
 
     #[test]

@@ -193,6 +193,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 
 ## Limitations
 
+- Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
 - Fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs.

@@ -140,7 +140,7 @@ struct PageBuilder {
     out: String,
     layout: PageLayout,
     ctm: Matrix,
-    ctm_stack: Vec<Matrix>,
+    ctm_stack: Vec<(Matrix, f32)>,
     path_x: f32,
     path_y: f32,
     mcid: Option<u32>,
@@ -409,6 +409,7 @@ struct TextState<'a> {
     /// hot path avoids hashing the page's font name on every text-show.
     font: Option<&'a PdfFont>,
     font_size: f32,
+    rise: f32,
     leading: f32,
     char_spacing: f32,
     word_spacing: f32,
@@ -440,6 +441,7 @@ impl TextState<'_> {
         Self {
             font: caller.font,
             font_size: caller.font_size,
+            rise: caller.rise,
             leading: caller.leading,
             char_spacing: caller.char_spacing,
             word_spacing: caller.word_spacing,
@@ -521,6 +523,11 @@ fn dispatch<'fonts>(
                 state.bold = b1 || b2;
                 state.italic = i1 || i2;
                 state.mono = m1 || m2;
+            }
+        }
+        b"Ts" => {
+            if let [rise, ..] = ops.nums() {
+                state.rise = *rise;
             }
         }
         b"TL" => {
@@ -615,10 +622,11 @@ fn dispatch<'fonts>(
                 }
             }
         }
-        b"q" => page.ctm_stack.push(page.ctm),
+        b"q" => page.ctm_stack.push((page.ctm, state.rise)),
         b"Q" => {
-            if let Some(saved) = page.ctm_stack.pop() {
+            if let Some((saved, rise)) = page.ctm_stack.pop() {
                 page.ctm = saved;
+                state.rise = rise;
             }
         }
         b"cm" => {
@@ -885,8 +893,11 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
     let font_size = (state.font_size.abs() * vx).max(0.1);
     let (x, y, extra_w) = match (pen, state.text_matrix) {
         (Some(start), Some(end)) => {
-            let (x0, y0) = page.apply(start.e, start.f);
-            let (x1, _) = page.apply(end.e, end.f);
+            // Rise affects painted glyphs, never the pen or line matrix.
+            let dx = start.c * state.rise;
+            let dy = start.d * state.rise;
+            let (x0, y0) = page.apply(start.e + dx, start.f + dy);
+            let (x1, _) = page.apply(end.e + dx, end.f + dy);
             (x0, y0, (x1 - x0).max(0.0))
         }
         _ => {
@@ -939,6 +950,9 @@ fn merge_span(
         || last.mono != state.mono
         || last.mcid != mcid
         || (last.y - y).abs() > font_size * 0.35
+        // Keep a smaller shifted run separate on both entry and return.
+        || (last.font_size.min(font_size) <= 0.85 * last.font_size.max(font_size)
+            && (last.y - y).abs() >= 0.15 * last.font_size.max(font_size))
     {
         return false;
     }
