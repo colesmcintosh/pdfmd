@@ -1,17 +1,12 @@
 [build-system]
-# Python 3.9 can use 82.0.1, but cannot take the security fixes in 83.0.0
-# and 84.1.0. Prefer Python 3.10+ for builds.
-requires = [
-    "setuptools>=82.0.1; python_version == '3.9'",
-    "setuptools>=84.1.0; python_version >= '3.10'",
-]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdfmd"
 dynamic = ["version"]
 description = "Fast, dependency-free PDF to Markdown converter"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Cole McIntosh", email = "colemcintosh6@gmail.com" }]
 keywords = ["pdf", "markdown", "parser", "converter", "text-extraction"]

@@ -21,5 +21,5 @@ the CRT statically. The binaries are unsigned; check `SHA256SUMS`
 before copying one onto a machine.
 
 The Python package is not published. The `pdfmd` name on PyPI belongs
-to an unrelated project. Install the bindings from a checkout with
-`pip install ./python`.
+to an unrelated project. The bindings require Python 3.11 or later.
+Install them from a checkout with `pip install ./python`.
