@@ -5,7 +5,7 @@
 //! font-size headings, tables, and running headers.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::extract::layout::{PageLayout, PathRect, Span, SpanKind};
 use crate::extract::structure::{Role, RoleMap};
@@ -26,22 +26,27 @@ use escape::{escape_inline, escape_paragraph};
 /// Format a single page of raw text into a Markdown fragment.
 #[cfg(test)]
 pub fn format_page(raw: &str) -> String {
-    format_page_layout(&layout_from_raw(raw), 0, &HashMap::new(), &[], &[])
+    let layout = layout_from_raw(raw);
+    let compounds = collect_hyphen_compounds(std::slice::from_ref(&layout));
+    format_page_layout(&layout, 0, &HashMap::new(), &[], &[], &compounds)
 }
 
 /// Format each page from positioned spans. Empty pages stay empty strings.
 pub fn format_pages(pages: &[PageLayout], roles: &RoleMap) -> Vec<String> {
     let (headers, footers) = running_margins(pages);
+    // Unwrapped `foo-bar` anywhere in the document is evidence that a
+    // line-end `foo-` / `bar` wrap is a compound, not a soft hyphen.
+    let compounds = collect_hyphen_compounds(pages);
     let n = pages.len();
     if n <= 4 {
         return pages
             .iter()
             .enumerate()
-            .map(|(i, page)| format_page_layout(page, i, roles, &headers, &footers))
+            .map(|(i, page)| format_page_layout(page, i, roles, &headers, &footers, &compounds))
             .collect();
     }
     crate::util::parallel_map(pages, |i, page| {
-        format_page_layout(page, i, roles, &headers, &footers)
+        format_page_layout(page, i, roles, &headers, &footers, &compounds)
     })
 }
 
@@ -85,6 +90,7 @@ fn format_page_layout(
     roles: &RoleMap,
     headers: &[String],
     footers: &[String],
+    compounds: &HashSet<String>,
 ) -> String {
     if page.spans.is_empty() {
         return String::new();
@@ -148,7 +154,7 @@ fn format_page_layout(
         };
         let band_gaps: &[f32] = if band.split { &gaps } else { &[] };
         for col_spans in columns::split_columns(&band.spans, band_gaps) {
-            let md = format_column(&col_spans, &rects, page_idx, roles, median);
+            let md = format_column(&col_spans, &rects, page_idx, roles, median, compounds);
             if !md.is_empty() {
                 parts.push(md);
             }
@@ -179,6 +185,7 @@ fn format_column(
     page_idx: usize,
     roles: &RoleMap,
     median: f32,
+    compounds: &HashSet<String>,
 ) -> String {
     let x0 = spans.iter().map(|s| s.x).fold(f32::MAX, f32::min);
     let x1 = spans.iter().map(|s| s.x + s.width).fold(f32::MIN, f32::max);
@@ -209,7 +216,7 @@ fn format_column(
                     let (above, rest): (Vec<&Span>, Vec<&Span>) =
                         outside.into_iter().partition(|s| s.y > bbox[3]);
                     if !above.is_empty() {
-                        let md = format_column_text(&above, page_idx, roles, median);
+                        let md = format_column_text(&above, page_idx, roles, median, compounds);
                         if !md.is_empty() {
                             parts.push(md);
                         }
@@ -218,7 +225,7 @@ fn format_column(
                     outside = rest;
                 }
                 if !outside.is_empty() {
-                    let md = format_column_text(&outside, page_idx, roles, median);
+                    let md = format_column_text(&outside, page_idx, roles, median, compounds);
                     if !md.is_empty() {
                         parts.push(md);
                     }
@@ -227,10 +234,16 @@ fn format_column(
             }
         }
     }
-    format_column_text(spans, page_idx, roles, median)
+    format_column_text(spans, page_idx, roles, median, compounds)
 }
 
-fn format_column_text(spans: &[&Span], page_idx: usize, roles: &RoleMap, median: f32) -> String {
+fn format_column_text(
+    spans: &[&Span],
+    page_idx: usize,
+    roles: &RoleMap,
+    median: f32,
+    compounds: &HashSet<String>,
+) -> String {
     let cols = vec![0usize; spans.len()];
     let lines = visual_lines(spans, &cols);
     if lines.is_empty() {
@@ -288,7 +301,7 @@ fn format_column_text(spans: &[&Span], page_idx: usize, roles: &RoleMap, median:
             }
             i += 1;
         }
-        let block = format_line_block(&lines[start..i], page_idx, roles, median);
+        let block = format_line_block(&lines[start..i], page_idx, roles, median, compounds);
         if !block.is_empty() {
             out.push(block);
         }
@@ -296,7 +309,13 @@ fn format_column_text(spans: &[&Span], page_idx: usize, roles: &RoleMap, median:
     join_blocks(out)
 }
 
-fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, median: f32) -> String {
+fn format_line_block(
+    lines: &[VLine<'_>],
+    page_idx: usize,
+    roles: &RoleMap,
+    median: f32,
+    compounds: &HashSet<String>,
+) -> String {
     if lines.is_empty() {
         return String::new();
     }
@@ -305,7 +324,7 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
     }
     let first_plain = plain_line(&lines[0]);
     if is_bullet_item(&first_plain) {
-        return format_wrapped_list(lines, is_bullet_item);
+        return format_wrapped_list(lines, is_bullet_item, compounds);
     }
     if is_ordered_item(&first_plain) {
         let ordered_count = lines
@@ -318,7 +337,7 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
                 && text_size(&lines[0]) < median * 1.15
                 && line_role(&lines[0], page_idx, roles).is_none())
         {
-            return format_wrapped_list(lines, is_ordered_item);
+            return format_wrapped_list(lines, is_ordered_item, compounds);
         }
     }
     if lines.len() >= 2 && lines.iter().all(is_mono_line) {
@@ -342,23 +361,27 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
         return escape_paragraph(style_line(&lines[0]));
     }
     if (2..=3).contains(&lines.len()) {
-        let joined = join_plain_lines(lines);
+        let joined = join_plain_lines(lines, compounds);
         if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, median) {
             let body = if lines.iter().any(|l| {
                 let styled = style_line(l);
                 styled.contains("<sub>") || styled.contains("<sup>")
             }) {
-                strip_heading_prefix(&join_paragraph(lines))
+                strip_heading_prefix(&join_paragraph(lines, compounds))
             } else {
                 escape_inline(&strip_heading_prefix(&joined))
             };
             return format!("{} {}", "#".repeat(level), body);
         }
     }
-    escape_paragraph(join_paragraph(lines))
+    escape_paragraph(join_paragraph(lines, compounds))
 }
 
-fn format_wrapped_list(lines: &[VLine<'_>], starts_item: fn(&str) -> bool) -> String {
+fn format_wrapped_list(
+    lines: &[VLine<'_>],
+    starts_item: fn(&str) -> bool,
+    compounds: &HashSet<String>,
+) -> String {
     let mut items: Vec<String> = Vec::new();
     let mut start = 0usize;
     while start < lines.len() {
@@ -367,11 +390,11 @@ fn format_wrapped_list(lines: &[VLine<'_>], starts_item: fn(&str) -> bool) -> St
             end += 1;
         }
         let chunk = &lines[start..end];
-        let styled = join_paragraph(chunk);
+        let styled = join_paragraph(chunk, compounds);
         let formatted = if starts_item(&styled) {
             format_list_item(&styled)
         } else {
-            format_list_item(&escape_inline(&join_plain_lines(chunk)))
+            format_list_item(&escape_inline(&join_plain_lines(chunk, compounds)))
         };
         items.push(formatted);
         start = end;
@@ -389,7 +412,7 @@ fn heading_text(line: &VLine<'_>, plain: &str) -> String {
     }
 }
 
-fn join_plain_lines(lines: &[VLine<'_>]) -> String {
+fn join_plain_lines(lines: &[VLine<'_>], compounds: &HashSet<String>) -> String {
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         let t = plain_line(line);
@@ -397,15 +420,7 @@ fn join_plain_lines(lines: &[VLine<'_>]) -> String {
             out.push_str(&t);
             continue;
         }
-        if out.ends_with('-') && t.starts_with(char::is_lowercase) {
-            out.pop();
-            out.push_str(&t);
-            continue;
-        }
-        if !out.is_empty() && !out.ends_with(' ') {
-            out.push(' ');
-        }
-        out.push_str(&t);
+        append_wrapped(&mut out, &t, compounds);
     }
     out
 }
@@ -532,7 +547,7 @@ fn line_role(line: &VLine<'_>, page_idx: usize, roles: &RoleMap) -> Option<Role>
     None
 }
 
-fn join_paragraph(lines: &[VLine<'_>]) -> String {
+fn join_paragraph(lines: &[VLine<'_>], compounds: &HashSet<String>) -> String {
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         let t = style_line(line);
@@ -549,17 +564,212 @@ fn join_paragraph(lines: &[VLine<'_>]) -> String {
             Some(w) if continue_emphasis(&mut out, w) => &t[w.len()..],
             _ => t.as_str(),
         };
-        if out.ends_with('-') && rest.starts_with(char::is_lowercase) {
-            out.pop();
-            out.push_str(rest);
-            continue;
-        }
-        if !out.is_empty() && !out.ends_with(' ') {
-            out.push(' ');
-        }
-        out.push_str(rest);
+        append_wrapped(&mut out, rest, compounds);
     }
     out
+}
+
+/// Collect hyphenated tokens that sit whole on one extracted line or span.
+/// A trailing `foo-` wrap is not a compound; `foo-bar` is.
+fn collect_hyphen_compounds(pages: &[PageLayout]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for page in pages {
+        for span in &page.spans {
+            if span.kind == SpanKind::Text {
+                take_hyphen_compounds(&span.text, &mut out);
+            }
+        }
+        take_hyphen_compounds(&page.text, &mut out);
+    }
+    out
+}
+
+fn take_hyphen_compounds(text: &str, out: &mut HashSet<String>) {
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        if is_compound_char(c) {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(s) = start.take() {
+            remember_compound(&text[s..i], out);
+        }
+    }
+    if let Some(s) = start {
+        remember_compound(&text[s..], out);
+    }
+}
+
+fn remember_compound(token: &str, out: &mut HashSet<String>) {
+    if is_complete_compound(token) {
+        out.insert(token.to_ascii_lowercase());
+    }
+}
+
+fn is_compound_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-'
+}
+
+fn is_complete_compound(token: &str) -> bool {
+    if token.len() < 3 || token.starts_with('-') || token.ends_with('-') || !token.contains('-') {
+        return false;
+    }
+    token
+        .split('-')
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn append_wrapped(out: &mut String, rest: &str, compounds: &HashSet<String>) {
+    if rest.is_empty() {
+        return;
+    }
+    if out.is_empty() {
+        out.push_str(rest);
+        return;
+    }
+    if url_wrap(out, rest) {
+        // A URL hyphen (`meta-` / `llama`) is part of the path, not a wrap hyphen.
+        out.push_str(rest);
+        return;
+    }
+    if out.ends_with('-') {
+        if rest.starts_with(char::is_lowercase) {
+            if !keep_compound_hyphen(out, rest, compounds) {
+                out.pop();
+            }
+            out.push_str(rest);
+            return;
+        }
+        if rest.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()) {
+            out.push_str(rest);
+            return;
+        }
+    }
+    if !out.ends_with(' ') && !rest.starts_with(' ') {
+        out.push(' ');
+    }
+    out.push_str(rest);
+}
+
+fn keep_compound_hyphen(out: &str, rest: &str, compounds: &HashSet<String>) -> bool {
+    let left = trailing_compound_token(out);
+    let right = leading_compound_token(rest);
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    let mut key = String::with_capacity(left.len() + 1 + right.len());
+    key.push_str(left);
+    key.push('-');
+    key.push_str(right);
+    compounds.contains(&key.to_ascii_lowercase())
+}
+
+fn trailing_compound_token(out: &str) -> &str {
+    let body = out.trim_end_matches('-').trim_end_matches('*');
+    let start = body
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_compound_char(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    &body[start..]
+}
+
+fn leading_compound_token(rest: &str) -> &str {
+    let body = rest.trim_start_matches('*');
+    let end = body
+        .char_indices()
+        .find(|(_, c)| !is_compound_char(*c))
+        .map(|(i, _)| i)
+        .unwrap_or(body.len());
+    &body[..end]
+}
+
+fn url_wrap(out: &str, rest: &str) -> bool {
+    let Some(url) = trailing_url_token(out) else {
+        return false;
+    };
+    let next = rest.trim_start_matches('*').trim_start();
+    let Some(first) = next.chars().next() else {
+        return false;
+    };
+    if !is_url_continue_char(first) {
+        return false;
+    }
+    if url.ends_with("://") || url.ends_with("\\://") || url.eq_ignore_ascii_case("www.") {
+        return true;
+    }
+    if first == '/' || first == '.' {
+        return true;
+    }
+    if url.ends_with('.') {
+        return first.is_ascii_lowercase() || first.is_ascii_digit();
+    }
+    if url_ends_open(url) {
+        return url_continuation_token(next);
+    }
+    false
+}
+
+fn trailing_url_token(out: &str) -> Option<&str> {
+    let tok = out.rsplit(char::is_whitespace).next()?;
+    let tok = tok.trim_start_matches(['(', '[', '{', '"', '\'', '<', '*']);
+    // Inline escaping rewrites `https://` to `https\://` before paragraph join.
+    if starts_with_ignore_ascii(tok, "http://")
+        || starts_with_ignore_ascii(tok, "https://")
+        || starts_with_ignore_ascii(tok, "http\\://")
+        || starts_with_ignore_ascii(tok, "https\\://")
+        || starts_with_ignore_ascii(tok, "www.")
+    {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+fn starts_with_ignore_ascii(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn url_ends_open(url: &str) -> bool {
+    url.ends_with('/')
+        || url.ends_with('-')
+        || url.ends_with('?')
+        || url.ends_with('&')
+        || url.ends_with('=')
+        || url.ends_with('#')
+        || url.ends_with('%')
+        || url.ends_with('_')
+}
+
+fn is_url_continue_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '/' | '.' | '-' | '_' | '?' | '#' | '%' | '=' | '&' | '~' | '+'
+        )
+}
+
+fn url_continuation_token(next: &str) -> bool {
+    let token = next
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or(next);
+    let token = token.trim_end_matches(['.', ',', ';', ':', ')', ']']);
+    if token.is_empty() {
+        return false;
+    }
+    let Some(first) = token.chars().next() else {
+        return false;
+    };
+    if first.is_ascii_lowercase() || first.is_ascii_digit() || first == '/' || first == '.' {
+        return true;
+    }
+    // Path segments such as `Llama-3.3-70B-Instruct` start uppercase but
+    // still belong to the URL; a following prose word (`Accessed`) does not.
+    token.contains('/')
+        || token.contains('.')
+        || (token.contains('-') && token.bytes().any(|b| b.is_ascii_digit()))
 }
 
 /// Reopen the emphasis run `out` just closed with `wrap`, so neighbouring
@@ -1008,6 +1218,98 @@ mod tests {
         };
         let md = format_pages(&[page], &HashMap::new());
         assert_eq!(md[0], "hyphenation works");
+    }
+
+    #[test]
+    fn line_end_hyphen_keeps_compound_before_uppercase_or_digit() {
+        let md = page_of(vec![
+            sp("Density-", 50.0, 700.0, 12.0),
+            sp("Based clustering", 50.0, 686.0, 12.0),
+        ]);
+        assert_eq!(md, "Density-Based clustering");
+
+        let md = page_of(vec![
+            sp("see DB-", 50.0, 700.0, 12.0),
+            sp("SCAN requires", 50.0, 686.0, 12.0),
+        ]);
+        assert_eq!(md, "see DB-SCAN requires");
+
+        let md = page_of(vec![
+            sp("Accessed: 2025-10-", 50.0, 700.0, 12.0),
+            sp("20.", 50.0, 686.0, 12.0),
+        ]);
+        assert_eq!(md, "Accessed: 2025-10-20.");
+    }
+
+    #[test]
+    fn wrapped_compound_keeps_hyphen_when_seen_unwrapped() {
+        let md = page_of(vec![
+            sp("scaling inference-time reasoning", 50.0, 714.0, 12.0),
+            sp("and later inference-", 50.0, 700.0, 12.0),
+            sp("time samples help", 50.0, 686.0, 12.0),
+        ]);
+        assert!(md.contains("inference-time samples"), "{md}");
+        assert!(!md.contains("inferencetime"), "{md}");
+    }
+
+    #[test]
+    fn wrapped_compound_uses_unwrapped_form_from_another_page() {
+        let pages = vec![
+            PageLayout {
+                text: String::new(),
+                spans: vec![sp("use min-centroid selection", 50.0, 700.0, 12.0)],
+                rects: Vec::new(),
+            },
+            PageLayout {
+                text: String::new(),
+                spans: vec![
+                    sp("the min-", 50.0, 700.0, 12.0),
+                    sp("centroid trace wins", 50.0, 686.0, 12.0),
+                ],
+                rects: Vec::new(),
+            },
+        ];
+        let md = format_pages(&pages, &HashMap::new());
+        assert!(md[1].contains("min-centroid trace"), "{}", md[1]);
+        assert!(!md[1].contains("mincentroid"), "{}", md[1]);
+    }
+
+    #[test]
+    fn wrapped_url_rejoins_without_a_space() {
+        let md = page_of(vec![
+            sp("see https://ai.meta.", 50.0, 728.0, 12.0),
+            sp("com/blog/meta-llama-3-1/.", 50.0, 714.0, 12.0),
+        ]);
+        assert_eq!(md, "see https\\://ai.meta.com/blog/meta-llama-3-1/.");
+
+        let md = page_of(vec![
+            sp("see https://", 50.0, 728.0, 12.0),
+            sp(
+                "huggingface.co/mistralai/Mistral-7B-v0.1.",
+                50.0,
+                714.0,
+                12.0,
+            ),
+        ]);
+        assert_eq!(md, "see https\\://huggingface.co/mistralai/Mistral-7B-v0.1.");
+
+        let md = page_of(vec![
+            sp("see https://huggingface.co/meta-llama/", 50.0, 728.0, 12.0),
+            sp("Llama-3.3-70B-Instruct.", 50.0, 714.0, 12.0),
+        ]);
+        assert_eq!(
+            md,
+            "see https\\://huggingface.co/meta-llama/Llama-3.3-70B-Instruct."
+        );
+    }
+
+    #[test]
+    fn finished_url_still_takes_a_space_before_the_next_word() {
+        let md = page_of(vec![
+            sp("see https://example.com/foo", 50.0, 700.0, 12.0),
+            sp("Accessed later.", 50.0, 686.0, 12.0),
+        ]);
+        assert_eq!(md, "see https\\://example.com/foo Accessed later.");
     }
 
     #[test]
