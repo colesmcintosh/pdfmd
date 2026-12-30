@@ -659,6 +659,25 @@ stream
         crate::pdf::test_pdf::build_xref_pdf(&body)
     }
 
+    fn content_pdf(content: &[u8]) -> Vec<u8> {
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+4 0 obj <</Length {}>>
+stream
+",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        body.extend_from_slice(b"5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n");
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
     #[test]
     fn convert_symbol_font_without_encoding_emits_greek_and_math() {
         let bytes = encoded_text_pdf("Symbol", None, &[0x41, 0x70, 0xA5]);
@@ -690,5 +709,27 @@ stream
         );
         let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
         assert!(out.markdown.contains("A1\u{00BD}fi"), "{}", out.markdown);
+    }
+
+    #[test]
+    fn convert_actual_text_replaces_glyph_sequence() {
+        let bytes =
+            content_pdf(b"BT /F1 12 Tf /Span << /ActualText (fi) >> BDC (f) Tj (i) Tj EMC ET");
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("fi"), "{}", out.markdown);
+        assert!(!out.markdown.contains("fi fi"));
+    }
+
+    #[test]
+    fn convert_actual_text_utf16be_and_nested_spans() {
+        let bytes = content_pdf(
+            b"BT /F1 12 Tf /Span << /ActualText <FEFF00410042> >> BDC (xx) Tj EMC \
+              /Span << /ActualText (OUTER) >> BDC /Span << /ActualText (INNER) >> BDC (z) Tj EMC EMC ET",
+        );
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("AB"), "{}", out.markdown);
+        assert!(out.markdown.contains("OUTER"), "{}", out.markdown);
+        assert!(!out.markdown.contains("INNER"), "{}", out.markdown);
+        assert!(!out.markdown.contains("xx"), "{}", out.markdown);
     }
 }
