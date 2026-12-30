@@ -74,7 +74,7 @@ class WheelWithLibrary(bdist_wheel):
 
     The payload is a native library, so the wheel is platform-specific — but
     nothing here is compiled against a Python ABI, so one wheel per platform
-    serves every Python 3.
+    serves all supported Python versions.
     """
 
     def finalize_options(self) -> None:

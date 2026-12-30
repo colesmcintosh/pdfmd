@@ -134,17 +134,13 @@ jobs:
 
   python:
     name: python (${{ matrix.python }})
-    # ubuntu-latest is 26.04, and actions/python-versions ships no CPython
-    # 3.9 build for it. 24.04 still has 3.9, which is what pyproject.toml
-    # declares as the floor. The job name stays `python (3.9)`.
-    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # Floor and current: the bindings are ctypes, so nothing is compiled
-        # against a Python ABI and these two bracket the supported range.
-        python: ["3.9", "3.13"]
+        # Test the minimum supported Python and a newer interpreter.
+        python: ["3.11", "3.13"]
     env:
       # These tests only need a cdylib that loads and answers correctly.
       # LTO and one codegen unit buy runtime speed nothing here measures,

@@ -1,12 +1,12 @@
 [build-system]
-requires = ["setuptools>=70.1"]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdfmd"
 dynamic = ["version"]
 description = "Fast, dependency-free PDF to Markdown converter"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Cole McIntosh", email = "colemcintosh6@gmail.com" }]
 keywords = ["pdf", "markdown", "parser", "converter", "text-extraction"]

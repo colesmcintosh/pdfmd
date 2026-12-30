@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking change for Python users.** The bindings now require Python 3.11 or later. The Rust CLI is unchanged.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

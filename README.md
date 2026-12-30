@@ -82,6 +82,8 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
+The bindings require Python 3.11 or later.
+
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
 ```sh
