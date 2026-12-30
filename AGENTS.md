@@ -34,9 +34,11 @@ tests/            integration + CLI + real fixtures only
 ```
 
 Public surface stays small: `convert_pdf_to_markdown`, `ConvertOptions`,
-`ConvertResult`, `ExtractedImage`, `Error` / `Result`, plus the three
-`ffi` entry points (`pdfmd_convert`, `pdfmd_result_free`,
-`pdfmd_version`). The Python package re-exports that same surface as
+`ConvertResult`, `ExtractedImage`, `Error` / `Result`, plus the `ffi`
+entry points (`pdfmd_convert`, `pdfmd_convert_ex`, `pdfmd_result_free`,
+`pdfmd_version`). `pdfmd_convert_ex` adds a page selection; `pdfmd_convert`
+stays for callers built against the older signature. The Python package
+re-exports that same surface as
 `convert`, `convert_file`, `convert_many`, `ConvertResult`, `Image`,
 `PdfError`, and `library_path`, with `pdfmd/__main__.py` as the CLI
 behind `python -m pdfmd` and the wheel's `pdfmd` script.
@@ -131,7 +133,11 @@ Faster without a crate beats cleaner with a crate.
   prints that list on stderr and still exits 0. Markdown on stdout is
   unchanged. The C ABI exposes the same list as `empty_pages` /
   `empty_page_count` appended to `PdfmdResult`; `python/pdfmd/_binding.py`
-  mirrors those fields.
+  mirrors those fields. `ConvertOptions::pages` / `--pages` selects a
+  1-based inclusive subset (`3`, `3-5`, `7-`, `1,3-5`). Out-of-range
+  pages return `PdfError`. `empty_pages` keeps original document numbers.
+  `ConvertResult::page_count` is the document total; the C ABI appends
+  that field after `empty_page_count`.
 - Damaged input degrades, it doesn't fail: `Document::load` falls back
   to `pdf/repair.rs` (full-file `N G obj` scan) when the xref chain is
   unusable or yields no pages, a broken object stream costs only its

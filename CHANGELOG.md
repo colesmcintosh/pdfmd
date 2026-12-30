@@ -10,6 +10,11 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Page-range conversion. `ConvertOptions.pages` accepts a 1-based inclusive selection: a single page (`3`), a closed range (`3-5`), an open-ended range (`7-`), and comma lists (`1,3-5`). Unselected pages are skipped before font parsing and content-stream extraction. Out-of-range pages, page `0`, inverted ranges, and malformed tokens return `PdfError` (`pages: …`). `empty_pages` keeps original document page numbers. Images extracted from a selection are numbered from `img-001` among the pages that were converted. `ConvertResult.page_count` is the document total, including skipped pages.
+- The Rust CLI and `python -m pdfmd` take `--pages SPEC`. The C ABI adds `pdfmd_convert_ex(..., pages)` so `pdfmd_convert` stays binary-compatible, and appends `page_count` to `PdfmdResult`. Python `convert(..., pages=...)`, `convert_file`, and `convert_many` pass the same selection through.
+
 ### Fixed
 
 - Image links now emit a valid CommonMark destination when `--extract-images` / `image_dir` contains spaces or other characters that cannot appear in a bare destination. Paths that were already valid stay unchanged, so `![](figs/img-001.png)` does not churn. The library, CLI, C ABI, and Python bindings share this rewrite. ([#83](https://github.com/colesmcintosh/pdfmd/issues/83))

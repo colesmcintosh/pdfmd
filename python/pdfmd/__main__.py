@@ -47,6 +47,11 @@ def _parser() -> argparse.ArgumentParser:
         help="save supported embedded images into DIR and reference them inline",
     )
     parser.add_argument(
+        "--pages",
+        metavar="SPEC",
+        help="convert only these 1-based pages (e.g. 3, 3-5, 7-, or 1,3-5)",
+    )
+    parser.add_argument(
         "-V",
         "--version",
         action="version",
@@ -110,7 +115,10 @@ def main(
 
     try:
         result = convert(
-            data, page_breaks=args.page_breaks, image_dir=args.extract_images
+            data,
+            page_breaks=args.page_breaks,
+            image_dir=args.extract_images,
+            pages=args.pages,
         )
     except PdfError as e:
         print(f"error: {e}", file=sys.stderr)

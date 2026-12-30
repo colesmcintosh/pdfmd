@@ -27,18 +27,31 @@ pub fn format_page(raw: &str) -> String {
 }
 
 /// Format each page from positioned spans. Empty pages stay empty strings.
+#[cfg(test)]
 pub fn format_pages(pages: &[PageLayout], roles: &RoleMap) -> Vec<String> {
+    format_pages_with_indices(pages, roles, None)
+}
+
+/// Like [`format_pages`], but `page_indices` names the original 0-based
+/// document page for each layout so tagged-PDF roles still resolve after a
+/// page selection dropped the others.
+pub fn format_pages_with_indices(
+    pages: &[PageLayout],
+    roles: &RoleMap,
+    page_indices: Option<&[usize]>,
+) -> Vec<String> {
     let (headers, footers) = running_margins(pages);
     let n = pages.len();
+    let original = |i: usize| page_indices.map(|idx| idx[i]).unwrap_or(i);
     if n <= 4 {
         return pages
             .iter()
             .enumerate()
-            .map(|(i, page)| format_page_layout(page, i, roles, &headers, &footers))
+            .map(|(i, page)| format_page_layout(page, original(i), roles, &headers, &footers))
             .collect();
     }
     crate::util::parallel_map(pages, |i, page| {
-        format_page_layout(page, i, roles, &headers, &footers)
+        format_page_layout(page, original(i), roles, &headers, &footers)
     })
 }
 
@@ -1032,6 +1045,23 @@ mod tests {
         roles.insert((0, 1), Role::Heading(2));
         let md = format_pages(&[page], &roles);
         assert_eq!(md[0], "## Tagged");
+    }
+
+    #[test]
+    fn format_pages_with_indices_uses_original_page_for_roles() {
+        let mut span = sp("Tagged", 50.0, 700.0, 12.0);
+        span.mcid = Some(1);
+        let page = PageLayout {
+            text: String::new(),
+            spans: vec![span],
+            rects: Vec::new(),
+        };
+        let mut roles = RoleMap::new();
+        roles.insert((4, 1), Role::Heading(2));
+        let md = format_pages_with_indices(&[page.clone()], &roles, Some(&[4]));
+        assert_eq!(md[0], "## Tagged");
+        let missed = format_pages(&[page], &roles);
+        assert_eq!(missed[0], "Tagged");
     }
 
     #[test]

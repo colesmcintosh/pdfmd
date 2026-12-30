@@ -42,6 +42,7 @@ pub enum PdfError {
     BadFilter(String),
     Deflate(String),
     Encrypted,
+    InvalidPages(String),
 }
 
 impl fmt::Display for PdfError {
@@ -53,6 +54,7 @@ impl fmt::Display for PdfError {
             PdfError::BadFilter(m) => write!(f, "filter: {m}"),
             PdfError::Deflate(m) => write!(f, "deflate: {m}"),
             PdfError::Encrypted => f.write_str("encrypted PDFs are not supported"),
+            PdfError::InvalidPages(m) => write!(f, "pages: {m}"),
         }
     }
 }
@@ -493,6 +495,7 @@ mod tests {
             (PdfError::BadFilter("f".into()), "filter: f"),
             (PdfError::Deflate("d".into()), "deflate: d"),
             (PdfError::Encrypted, "encrypted PDFs are not supported"),
+            (PdfError::InvalidPages("x".into()), "pages: x"),
         ];
         for (err, expected) in cases {
             let s = format!("{err}");

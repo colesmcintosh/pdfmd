@@ -45,6 +45,7 @@ Other archives: `pdfmd-aarch64-unknown-linux-musl.tar.gz`, `pdfmd-x86_64-apple-d
 pdfmd input.pdf                             # markdown to stdout
 pdfmd input.pdf -o out.md                   # write to file
 pdfmd input.pdf --page-breaks               # insert `---` between pages
+pdfmd input.pdf --pages 1,3-5               # convert only these 1-based pages
 pdfmd -- -report.pdf                       # convert a filename starting with a dash
 pdfmd input.pdf --extract-images figs -o out.md
 cat input.pdf | pdfmd -                     # read from stdin
@@ -52,6 +53,8 @@ pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
 Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
+
+`--pages` takes a 1-based inclusive selection: a single page (`3`), a closed range (`3-5`), an open-ended range (`7-`), or a comma list (`1,3-5`). Pages outside the document are an error. Unselected pages are skipped before extraction. `empty_pages` still uses original document page numbers. Images from the selected pages are numbered from `img-001`.
 
 ### Exit status and errors
 
@@ -64,6 +67,7 @@ A failure exits with status 1 and writes the diagnostic to stderr, so `pdfmd in.
 | Arguments | An option is unknown, a required value or input is missing, or an extra input is given. |
 | Input file | The file is missing or cannot be read. |
 | PDF parsing | The input is not a PDF. |
+| Page selection | `--pages` is malformed, names page 0, or names a page outside the document. |
 | Output path | The Markdown file or extracted images cannot be written to the requested `--output` path or `--extract-images` directory. |
 | Output pipe | Writing to stdout fails because the reader closed the pipe. |
 | URL input | `curl` cannot be found on `PATH` or the fetch fails. |
@@ -78,6 +82,8 @@ use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
 let result = convert_pdf_to_markdown(&pdf_bytes, &ConvertOptions::default())?;
 print!("{}", result.markdown); // result.images is populated when image_dir is set
 // result.empty_pages lists 1-based pages that yielded no text
+// result.page_count is the document total, including pages skipped by `pages`
+// ConvertOptions { pages: Some("1,3-5"), ..ConvertOptions::default() }
 ```
 
 ### Python
@@ -93,9 +99,10 @@ pip install ./python
 ```python
 import pdfmd
 
-result = pdfmd.convert_file("paper.pdf", page_breaks=True, image_dir="figs")
+result = pdfmd.convert_file("paper.pdf", page_breaks=True, image_dir="figs", pages="1,3-5")
 print(result.markdown)
 print(result.empty_pages)  # 1-based pages with no text layer
+print(result.page_count)   # document total, including skipped pages
 result.write_images("figs")
 
 # Batch conversion across a thread pool (returns results in input order)
@@ -111,9 +118,13 @@ PdfmdResult *r = pdfmd_convert(bytes, len, false, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
+
+/* Page selection: NULL converts every page. pdfmd_convert stays available. */
+PdfmdResult *sel = pdfmd_convert_ex(bytes, len, false, NULL, "1,3-5");
+pdfmd_result_free(sel);
 ```
 
-All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0.
+All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0. `page_count` is the document total, including pages skipped by a selection.
 
 ## Markdown reconstruction
 
@@ -168,7 +179,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-554 Rust tests (453 library unit + 26 CLI + 26 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+578 Rust tests (470 library unit + 26 CLI + 33 integration + 44 end-to-end quality + 5 scorer unit tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
 
 ```sh
 cargo test --all-targets --all-features
