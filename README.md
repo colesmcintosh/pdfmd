@@ -51,7 +51,7 @@ cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
-Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID.
+Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
 
 ### Exit status and errors
 

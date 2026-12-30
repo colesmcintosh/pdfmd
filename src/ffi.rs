@@ -76,8 +76,8 @@ pub extern "C" fn pdfmd_version() -> *const c_char {
 ///
 /// `page_breaks` mirrors [`ConvertOptions::include_page_breaks`]. `image_dir`
 /// is either null (images ignored) or a NUL-terminated UTF-8 path used as the
-/// prefix of the `![](dir/file)` links; the images themselves come back in
-/// the result for the caller to write.
+/// prefix of the `![](dir/file)` links (escaped when CommonMark requires it);
+/// the images themselves come back in the result for the caller to write.
 ///
 /// Never returns null. The result must be released with
 /// [`pdfmd_result_free`].
@@ -267,6 +267,23 @@ mod tests {
                 assert!(!view.filename.is_null() && view.filename_len > 0);
                 assert!(!view.bytes.is_null());
             }
+            pdfmd_result_free(result);
+        }
+    }
+
+    #[test]
+    fn convert_escapes_image_dir_with_spaces() {
+        let bytes = fixture();
+        let dir = std::ffi::CString::new("my figures").unwrap();
+        unsafe {
+            let result = pdfmd_convert(bytes.as_ptr(), bytes.len(), false, dir.as_ptr());
+            let (markdown, error) = parts(result);
+            assert!(error.is_none());
+            let markdown = markdown.unwrap();
+            assert!(
+                markdown.contains("![](<my figures/"),
+                "markdown lacked an escaped image destination: {markdown}"
+            );
             pdfmd_result_free(result);
         }
     }

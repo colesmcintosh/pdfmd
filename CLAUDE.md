@@ -54,7 +54,8 @@ python -m unittest discover -s python/tests
   crate. `ConvertResult::empty_pages` reports them; the CLI warns.
 - Title promotion lives in `lib::promote_document_title`, not heuristics.
 - Image sentinels (`\u{0001}filename\u{0001}`) and
-  `lib::rewrite_image_marks` must stay in sync.
+  `lib::rewrite_image_marks` must stay in sync. Destinations that
+  CommonMark cannot parse bare are wrapped in angle brackets.
 - Bindings go through the C ABI in `src/ffi.rs`. No PyO3, no maturin —
   `python/` is `ctypes` and stdlib only, on both sides.
 - `src/bin/*` is profiling / comparison only, behind `--features

@@ -40,8 +40,10 @@ pub struct ConvertOptions<'a> {
     /// Insert a `---` horizontal rule between pages.
     pub include_page_breaks: bool,
     /// If `Some`, supported image XObjects are extracted and referenced in the markdown as
-    /// `![](DIR/img-NNN.ext)`, where `DIR` is the value provided here. If
-    /// `None`, images are ignored.
+    /// `![](DIR/img-NNN.ext)`, where `DIR` is the value provided here. Destinations
+    /// that CommonMark cannot parse bare — spaces, unbalanced parentheses,
+    /// `<`/`>`, backslash escapes, or line endings — are wrapped as
+    /// `![](<DIR/img-NNN.ext>)`. If `None`, images are ignored.
     pub image_dir: Option<&'a str>,
 }
 
@@ -71,7 +73,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The first paragraph is promoted to `#` when it is a single line and not
 /// already a heading or image. With [`ConvertOptions::image_dir`] set,
 /// supported image XObjects are returned in [`ConvertResult::images`] and
-/// referenced inline as `![](dir/filename)`. Pages with no text layer are
+/// referenced inline as `![](dir/filename)`, with the destination escaped
+/// when CommonMark requires it. Pages with no text layer are
 /// listed in [`ConvertResult::empty_pages`] and contribute no text.
 pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Result<ConvertResult> {
     let (layouts, images, roles) = extract_document(pdf_bytes, opts.image_dir.is_some())?;
@@ -160,11 +163,72 @@ fn rewrite_image_marks(markdown: &mut String, dir: &str) {
             break;
         };
         let filename = &after_open[..end];
-        out.push_str(&format!("![]({trimmed_dir}/{filename})"));
+        out.push_str("![](");
+        out.push_str(&markdown_link_destination(&format!(
+            "{trimmed_dir}/{filename}"
+        )));
+        out.push(')');
         rest = &after_open[end + IMAGE_MARK.len_utf8()..];
     }
     out.push_str(rest);
     *markdown = out;
+}
+
+/// Format `path` as a CommonMark link destination.
+///
+/// Bare destinations cannot contain spaces, ASCII controls, a leading `<`,
+/// unbalanced parentheses, or a backslash that would escape the next
+/// character. Those paths use the `<...>` form. Paths that already parse as
+/// a bare destination are returned unchanged so ordinary output stays put.
+fn markdown_link_destination(path: &str) -> String {
+    if is_bare_commonmark_destination(path) {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('<');
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\<"),
+            '>' => out.push_str("\\>"),
+            // Angle-bracket destinations cannot contain line endings.
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            _ => out.push(c),
+        }
+    }
+    out.push('>');
+    out
+}
+
+fn is_bare_commonmark_destination(path: &str) -> bool {
+    if path.is_empty() || path.starts_with('<') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => return false,
+            c if c.is_ascii_control() => return false,
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            '\\' => {
+                // `\(` and `\/` are escapes, so the parsed destination would
+                // not match the path that was written to disk.
+                if matches!(chars.clone().next(), Some(next) if next.is_ascii_punctuation()) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Promote the first paragraph of the document to an H1 — that's the
@@ -219,6 +283,76 @@ mod tests {
         rewrite_image_marks(&mut s, "figs");
         // We keep the partial chunk verbatim rather than crashing.
         assert!(s.contains("img-001.jpg"));
+    }
+
+    #[test]
+    fn rewrite_image_marks_wraps_destinations_that_commonmark_cannot_parse_bare() {
+        let mut spaced = "\u{0001}img-001.png\u{0001}".to_string();
+        rewrite_image_marks(&mut spaced, "my figures");
+        assert_eq!(spaced, "![](<my figures/img-001.png>)");
+
+        let mut punct = "\u{0001}img-001.png\u{0001}".to_string();
+        rewrite_image_marks(&mut punct, "figs(");
+        assert_eq!(punct, "![](<figs(/img-001.png>)");
+    }
+
+    #[test]
+    fn markdown_link_destination_leaves_plain_paths_unchanged() {
+        assert_eq!(
+            markdown_link_destination("figs/img-001.png"),
+            "figs/img-001.png"
+        );
+        assert_eq!(
+            markdown_link_destination("figs(1)/img-001.png"),
+            "figs(1)/img-001.png"
+        );
+        assert_eq!(
+            markdown_link_destination(r"C:\Users\me\figs/img-001.png"),
+            r"C:\Users\me\figs/img-001.png"
+        );
+        assert_eq!(markdown_link_destination(""), "<>");
+    }
+
+    #[test]
+    fn markdown_link_destination_escapes_characters_commonmark_rejects() {
+        assert_eq!(
+            markdown_link_destination("my figures/img-001.png"),
+            "<my figures/img-001.png>"
+        );
+        // `>` is legal in a bare destination; `<` is not, and a wrapped
+        // destination still has to escape both.
+        assert_eq!(
+            markdown_link_destination("figs>/img-001.png"),
+            "figs>/img-001.png"
+        );
+        assert_eq!(
+            markdown_link_destination("<figs/img-001.png"),
+            "<\\<figs/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination("my figures>/img-001.png"),
+            "<my figures\\>/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination("figs)/img-001.png"),
+            "<figs)/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination(r"figs\/img-001.png"),
+            r"<figs\\/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination("my\nfigures/img-001.png"),
+            "<my&#10;figures/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination("my\rfigures/img-001.png"),
+            "<my&#13;figures/img-001.png>"
+        );
+        assert_eq!(
+            markdown_link_destination("my\tfigures/img-001.png"),
+            "<my\tfigures/img-001.png>"
+        );
     }
 
     #[test]
@@ -319,6 +453,16 @@ mod tests {
         assert_eq!(with_images.empty_pages, vec![2]);
         assert_eq!(with_images.images.len(), 1);
         assert_eq!(with_images.images[0].filename, "img-001.jpg");
+
+        let spaced = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                include_page_breaks: false,
+                image_dir: Some("my figures"),
+            },
+        )
+        .unwrap();
+        assert!(spaced.markdown.contains("![](<my figures/img-001.jpg>)"));
     }
 
     fn text_then_blank_pdf() -> Vec<u8> {

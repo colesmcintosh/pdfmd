@@ -73,6 +73,12 @@ class ConvertTests(unittest.TestCase):
             self.assertTrue(image.data)
             self.assertIn(f"![](figs/{image.filename})", result.markdown)
 
+    def test_image_dir_with_spaces_uses_an_escaped_destination(self) -> None:
+        result = pdfmd.convert(self.data, image_dir="my figures")
+        self.assertTrue(result.images)
+        for image in result.images:
+            self.assertIn(f"![](<my figures/{image.filename}>)", result.markdown)
+
     def test_write_images_creates_the_directory(self) -> None:
         result = pdfmd.convert(self.data, image_dir="figs")
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,6 +189,19 @@ class CommandLineTests(unittest.TestCase):
             )
             self.assertEqual((code, stdout), (0, ""))
             self.assertIn(f"![]({figs}/", out.read_text(encoding="utf-8"))
+            self.assertTrue(list(figs.iterdir()))
+
+    def test_extract_images_escapes_a_directory_with_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.md"
+            figs = Path(tmp) / "my figures"
+            code, stdout, _ = self.run_cli(
+                str(FIXTURE), "-o", str(out), "--extract-images", str(figs)
+            )
+            self.assertEqual((code, stdout), (0, ""))
+            markdown = out.read_text(encoding="utf-8")
+            self.assertIn("![](<", markdown)
+            self.assertIn("my figures/", markdown)
             self.assertTrue(list(figs.iterdir()))
 
     def test_reports_an_unreadable_input(self) -> None:
