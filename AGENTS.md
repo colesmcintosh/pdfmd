@@ -153,13 +153,16 @@ Faster without a crate beats cleaner with a crate.
   that field after `empty_page_count`.
 - Damaged input degrades, it doesn't fail: `Document::load` falls back
   to `pdf/repair.rs` (full-file `N G obj` scan) when the xref chain is
-  unusable, yields no pages, or leaves a live uncompressed object
-  unparsed. Nearby off-by-N offsets are retried in a small window first.
-  Hybrid-reference files overlay `/XRefStm` onto free classic entries.
-  A broken object stream costs only its own objects, and `FlateDecode`
-  keeps whatever inflated before corruption. Tokenizers must always
-  advance — a stray `)`/`{`/`}` once hung the content and CMap lexers.
-  Malformed offsets must return `PdfError`, never panic.
+  unusable or yields no pages. A live uncompressed entry that fails to
+  parse is filled from one scan without replacing the xref document or
+  trailer. Nearby off-by-N offsets are retried only at token-boundary
+  headers, with a document-wide probe budget, and never on the scan
+  path. Hybrid-reference files overlay `/XRefStm` onto free entries from
+  the same section only. A broken object stream costs only its own
+  objects, and `FlateDecode` keeps whatever inflated before corruption.
+  Tokenizers must always advance — a stray `)`/`{`/`}` once hung the
+  content and CMap lexers. Malformed offsets must return `PdfError`,
+  never panic.
 - Image XObject extraction is pass-through for JPEG / JPEG 2000, plus
   PNG encoding for decoded rasters (Gray/RGB/CMYK, `/Indexed`, 1–16 bit,
   `/ImageMask`). The content extractor emits
