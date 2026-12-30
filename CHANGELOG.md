@@ -25,6 +25,7 @@ covering changes since `v0.4.1`.
 
 ### Changed
 
+- Contributor docs record that GitHub Actions are pinned to a full commit SHA with a `# vX.Y.Z` comment, and a test fails if a workflow unpins an action, drops Dependabot coverage, or widens the default `contents: read` token.
 - **Breaking change for Python users.** The bindings now require Python 3.11 or later, and building them needs setuptools 84.1.0 or newer. The Rust CLI is unchanged. ([#84](https://github.com/colesmcintosh/pdfmd/pull/84))
 
 ## [0.5.0] - 2026-12-04
