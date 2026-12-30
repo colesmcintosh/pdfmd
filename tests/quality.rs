@@ -417,7 +417,19 @@ struct PdfBuilder {
     extra_font_res: Vec<(String, u32)>,
     extra_xobj_res: Vec<(String, u32)>,
     struct_entries: Vec<(usize, u32, String)>, // (page_idx, mcid, role_name)
+    nested_lists: Vec<NestedListSpec>,
     next_id: u32,
+}
+
+/// One `/LI` in a nested tagged list. `children` become an inner `/L`.
+struct NestedLi {
+    mcid: u32,
+    children: Vec<NestedLi>,
+}
+
+struct NestedListSpec {
+    page_idx: usize,
+    items: Vec<NestedLi>,
 }
 
 impl PdfBuilder {
@@ -429,6 +441,7 @@ impl PdfBuilder {
             extra_font_res: Vec::new(),
             extra_xobj_res: Vec::new(),
             struct_entries: Vec::new(),
+            nested_lists: Vec::new(),
             next_id: 20,
         }
     }
@@ -447,6 +460,10 @@ impl PdfBuilder {
 
     fn add_struct_role(&mut self, page_idx: usize, mcid: u32, role: &str) {
         self.struct_entries.push((page_idx, mcid, role.to_string()));
+    }
+
+    fn add_nested_list(&mut self, page_idx: usize, items: Vec<NestedLi>) {
+        self.nested_lists.push(NestedListSpec { page_idx, items });
     }
 
     /// Add a custom font with a `/ToUnicode` CMap under resource name `res` (e.g. `F6`).
@@ -529,7 +546,7 @@ impl PdfBuilder {
             page_ids.push(page_id);
         }
 
-        let struct_root_entry = if self.struct_entries.is_empty() {
+        let struct_root_entry = if self.struct_entries.is_empty() && self.nested_lists.is_empty() {
             String::new()
         } else {
             let root_id = self.alloc_id();
@@ -540,6 +557,11 @@ impl PdfBuilder {
                 let elem = format!("<</Type/StructElem/S/{role}/Pg {pg_id} 0 R/K {mcid}>>");
                 objs.push((elem_id, elem.into_bytes()));
                 let _ = write!(elem_refs, "{elem_id} 0 R ");
+            }
+            for spec in std::mem::take(&mut self.nested_lists) {
+                let pg_id = page_ids[spec.page_idx];
+                let list_id = emit_nested_list(&mut objs, &mut self.next_id, pg_id, &spec.items);
+                let _ = write!(elem_refs, "{list_id} 0 R ");
             }
             let root = format!("<</Type/StructTreeRoot/K[{elem_refs}]>>");
             objs.push((root_id, root.into_bytes()));
@@ -588,6 +610,36 @@ impl PdfBuilder {
         out.extend_from_slice(xref.as_bytes());
         out
     }
+}
+
+fn emit_nested_list(
+    objs: &mut Vec<(u32, Vec<u8>)>,
+    next_id: &mut u32,
+    pg_id: u32,
+    items: &[NestedLi],
+) -> u32 {
+    let mut kids = String::new();
+    for item in items {
+        let li_id = *next_id;
+        *next_id += 1;
+        if item.children.is_empty() {
+            let elem = format!("<</Type/StructElem/S/LI/Pg {pg_id} 0 R/K {}>>", item.mcid);
+            objs.push((li_id, elem.into_bytes()));
+        } else {
+            let child_list = emit_nested_list(objs, next_id, pg_id, &item.children);
+            let elem = format!(
+                "<</Type/StructElem/S/LI/Pg {pg_id} 0 R/K[{} {child_list} 0 R]>>",
+                item.mcid
+            );
+            objs.push((li_id, elem.into_bytes()));
+        }
+        let _ = write!(kids, "{li_id} 0 R ");
+    }
+    let list_id = *next_id;
+    *next_id += 1;
+    let list = format!("<</Type/StructElem/S/L/Pg {pg_id} 0 R/K[{kids}]>>");
+    objs.push((list_id, list.into_bytes()));
+    list_id
 }
 
 fn single_page(build: impl FnOnce(&mut PageStream)) -> Vec<u8> {
@@ -2121,6 +2173,166 @@ fn wrapped_ordered_list_preserves_all_items() {
 }
 
 #[test]
+fn nested_bullet_list_two_levels() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Outline");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "\u{2022} Parent one");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "\u{2022} Nested A");
+        p.text(Font::Regular, 10.0, 96.0, 672.0, "\u{2022} Nested B");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "\u{2022} Parent two");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains("- Parent one\n  - Nested A\n  - Nested B\n- Parent two"),
+        "{md}"
+    );
+}
+
+#[test]
+fn nested_list_three_levels_mixed_markers() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Procedure");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "1. Ordered parent");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "\u{2022} Bullet child");
+        p.text(Font::Regular, 10.0, 120.0, 672.0, "1. Ordered grandchild");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "2. Ordered sibling");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains(
+            "1. Ordered parent\n   - Bullet child\n     1. Ordered grandchild\n2. Ordered sibling"
+        ),
+        "{md}"
+    );
+}
+
+#[test]
+fn wrapped_nested_list_items_stay_with_their_starter() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Notes");
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            700.0,
+            "\u{2022} Parent item wraps onto",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            84.0,
+            686.0,
+            "a continuation line of the parent.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            96.0,
+            672.0,
+            "\u{2022} Nested item also wraps",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            658.0,
+            "onto its own continuation.",
+        );
+        p.text(Font::Regular, 10.0, 72.0, 644.0, "\u{2022} Parent close");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains("- Parent item wraps onto a continuation line of the parent."),
+        "{md}"
+    );
+    assert!(
+        md.contains("  - Nested item also wraps onto its own continuation."),
+        "{md}"
+    );
+    assert!(md.contains("- Parent close"), "{md}");
+}
+
+#[test]
+fn indented_paragraph_is_not_reconstructed_as_a_list() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Discussion");
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            700.0,
+            "This paragraph starts at the left margin.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            686.0,
+            "This indented line is still prose, not a list item.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            672.0,
+            "And it wraps once more at the same indent.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            644.0,
+            "A closing sentence returns to the margin.",
+        );
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_list_items(&md).is_empty(),
+        "indented paragraph became a list:\n{md}"
+    );
+    assert!(
+        md.contains("This indented line is still prose, not a list item."),
+        "{md}"
+    );
+}
+
+#[test]
+fn tagged_nested_list_roles_override_flat_x() {
+    let mut doc = PdfBuilder::new();
+    let mut page = PageStream::new();
+    page.text(Font::Bold, 16.0, 72.0, 740.0, "Tagged");
+    page.tagged_text(
+        "LI",
+        0,
+        Font::Regular,
+        10.0,
+        (72.0, 700.0),
+        "\u{2022} Tagged parent",
+    );
+    page.tagged_text(
+        "LI",
+        1,
+        Font::Regular,
+        10.0,
+        (72.0, 686.0),
+        "\u{2022} Tagged child",
+    );
+    let p0 = doc.add_page(page);
+    doc.add_nested_list(
+        p0,
+        vec![NestedLi {
+            mcid: 0,
+            children: vec![NestedLi {
+                mcid: 1,
+                children: Vec::new(),
+            }],
+        }],
+    );
+    let md = convert(&doc.finish());
+    assert!(md.contains("- Tagged parent\n  - Tagged child"), "{md}");
+}
+
+#[test]
 fn inline_emphasis_and_hyphenation_across_lines() {
     let pdf = single_page(|p| {
         p.text(Font::Bold, 16.0, 72.0, 740.0, "Formatting");
@@ -2679,8 +2891,14 @@ fn nested_lists_keep_item_text_in_current_layout() {
     ] {
         assert!(md.contains(needle), "missing `{needle}`:\n{md}");
     }
-    // Nested bullets currently become a two-column table, and nested
-    // numbered items restart at 1 instead of indenting.
+    // Nested numbered items now indent. Nested bullets still become a
+    // two-column table.
+    assert!(
+        md.contains(
+            "1. Collect spans\n   1. Measure glyph widths\n   2. Group spans into lines\n2. Reconstruct layout"
+        ),
+        "{md}"
+    );
     let tables = parse_tables(&md);
     assert_eq!(tables.len(), 1, "{md}");
     assert_eq!(tables[0].rows.len(), 7, "{:?}", tables[0]);
@@ -2697,7 +2915,7 @@ fn nested_lists_keep_item_text_in_current_layout() {
 }
 
 #[test]
-#[ignore = "nested bullets are emitted as a table and nested numbers restart"]
+#[ignore = "nested bullets are still emitted as a table"]
 fn nested_lists_reconstruct_indented_markdown_lists() {
     let md = convert_fixture("nested-lists.pdf");
     assert!(
@@ -2708,14 +2926,14 @@ fn nested_lists_reconstruct_indented_markdown_lists() {
         &md,
         &[
             "- Parse the file header",
-            "- Check the PDF magic bytes",
-            "- Locate the startxref offset",
-            "- Fall back to a full-file object scan",
+            "  - Check the PDF magic bytes",
+            "  - Locate the startxref offset",
+            "    - Fall back to a full-file object scan",
             "- Walk the page tree",
             "- Write Markdown",
             "1. Collect spans",
-            "Measure glyph widths",
-            "Group spans into lines",
+            "   1. Measure glyph widths",
+            "   2. Group spans into lines",
             "2. Reconstruct layout",
         ],
     );
