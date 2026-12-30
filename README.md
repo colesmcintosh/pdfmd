@@ -184,7 +184,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-758 Rust tests (611 library unit + 26 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+793 Rust tests (646 library unit + 26 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -217,7 +217,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
 - Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined Unicode CJK CMaps (`UniGB-UCS2-H`, `UniJIS-UTF16-H`, and the other `Uni*-UCS2/UTF8/UTF16/UTF32-H/V` names) decode character codes directly as Unicode. Non-Unicode predefined CMaps such as `GBK-EUC-H`, `90ms-RKSJ-H`, and `ETen-B5-H` need large code-to-CID tables that are not bundled; those fonts still need ToUnicode. Collections such as Adobe-Japan1 are not loaded.
-- Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
+- Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated trailers, hybrid `/XRefStm` files, truncated DEFLATE) are repaired best-effort. Malformed input returns `PdfError`.
 - URI links come from `/Link` annotations. Internal `/GoTo` / `/Dest` jumps, other annotation subtypes, and a general annotation toolkit are out of scope.
 
 ## Contributing & License
