@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nested Lists Fixture</title>
+</head>
+<body>
+  <h1>Nested Lists Fixture</h1>
+  <p>A short note before the lists so the first heading is not the only block.</p>
+  <ul>
+    <li>Parse the file header
+      <ul>
+        <li>Check the PDF magic bytes</li>
+        <li>Locate the startxref offset
+          <ul>
+            <li>Fall back to a full-file object scan</li>
+          </ul>
+        </li>
+      </ul>
+    </li>
+    <li>Walk the page tree
+      <ul>
+        <li>Load fonts once per document</li>
+        <li>Interpret each content stream</li>
+      </ul>
+    </li>
+    <li>Write Markdown</li>
+  </ul>
+  <ol>
+    <li>Collect spans
+      <ol>
+        <li>Measure glyph widths</li>
+        <li>Group spans into lines</li>
+      </ol>
+    </li>
+    <li>Reconstruct layout</li>
+  </ol>
+  <p>Closing sentence after the nested lists.</p>
+</body>
+</html>

@@ -2356,3 +2356,258 @@ fn sample_pdf_converts_bullet_lists_and_escapes_prompts() {
         "prompt markdown leaked as real headings"
     );
 }
+
+// ============================================================================
+// 8. SMALL REDISTRIBUTABLE FIXTURES BEYOND `sample.pdf`
+// ============================================================================
+
+fn convert_fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    convert(&bytes)
+}
+
+#[test]
+fn tagged_structure_recovers_heading_order_lists_and_table() {
+    let md = convert_fixture("tagged-structure.pdf");
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![
+            (1, "Tagged Structure Fixture".to_string()),
+            (2, "Overview".to_string()),
+            (2, "Procedure".to_string()),
+            (3, "Limits".to_string()),
+            (2, "Results".to_string()),
+        ],
+        "{md}"
+    );
+    assert_order(
+        &md,
+        &[
+            "# Tagged Structure Fixture",
+            "## Overview",
+            "- Collect page dictionaries from the catalog.",
+            "- Decode content streams and font CMaps.",
+            "- Emit Markdown headings, lists, and tables.",
+            "## Procedure",
+            "1. Open the document catalog.",
+            "2. Walk the page tree in order.",
+            "3. Write the reconstructed Markdown.",
+            "### Limits",
+            "## Results",
+            "| Stage | Owner | Status |",
+        ],
+    );
+    let items = parse_list_items(&md);
+    assert_eq!(items.len(), 6, "items={items:?}\n{md}");
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Stage", "Owner", "Status"]);
+    assert_eq!(tables[0].rows.len(), 3, "{:?}", tables[0]);
+    assert_eq!(tables[0].rows[0], vec!["Parse", "Reader", "Ready"]);
+    assert_eq!(tables[0].rows[2], vec!["Emit", "Writer", "Ready"]);
+}
+
+#[test]
+#[ignore = "LibreOffice table caption after tagged-structure.pdf is dropped"]
+fn tagged_structure_keeps_table_caption() {
+    let md = convert_fixture("tagged-structure.pdf");
+    assert!(
+        md.contains("Table 1: Pipeline stages used by the fixture."),
+        "{md}"
+    );
+}
+
+#[test]
+fn cjk_tounicode_extracts_chinese_and_latin() {
+    let md = convert_fixture("cjk-tounicode.pdf");
+    assert!(md.contains("多语言字体样例"), "{md}");
+    assert!(md.contains("你好世界"), "{md}");
+    assert!(
+        md.contains("本文使用 Type 0 字体与 ToUnicode 映射，确保中文可以还原为 Unicode。"),
+        "{md}"
+    );
+    assert!(
+        md.contains("English sentence after the Chinese list: the quick brown fox."),
+        "{md}"
+    );
+    // Current output promotes the CJK title to H2 and merges the Latin
+    // subtitle into the following paragraph.
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![(2, "多语言字体样例".to_string())],
+        "{headings:?}\n{md}"
+    );
+    assert!(
+        md.contains("CJK ToUnicode Fixture 本文使用 Type 0"),
+        "subtitle currently joins the body paragraph:\n{md}"
+    );
+    let items = parse_list_items(&md);
+    assert_eq!(
+        items,
+        vec![
+            "提取汉字：你好世界".to_string(),
+            "保留混排：PDF 与 Markdown".to_string(),
+            "识别标点：句号、逗号。".to_string(),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+#[ignore = "CJK fixture title stays H2 and the Latin subtitle merges into the body"]
+fn cjk_tounicode_promotes_title_and_separates_subtitle() {
+    let md = convert_fixture("cjk-tounicode.pdf");
+    let headings = parse_headings(&md);
+    assert!(
+        headings
+            .iter()
+            .any(|(lvl, t)| *lvl == 1 && t.contains("多语言字体样例")),
+        "{headings:?}\n{md}"
+    );
+    assert!(
+        headings.iter().any(|(_, t)| t.contains("要点")),
+        "section label 要点 should be a heading: {headings:?}\n{md}"
+    );
+    assert!(
+        md.contains("CJK ToUnicode Fixture\n"),
+        "subtitle should stay on its own line:\n{md}"
+    );
+}
+
+#[test]
+fn nested_lists_keep_item_text_in_current_layout() {
+    let md = convert_fixture("nested-lists.pdf");
+    assert!(md.starts_with("# Nested Lists Fixture\n"), "{md}");
+    for needle in [
+        "Parse the file header",
+        "Check the PDF magic bytes",
+        "Locate the startxref offset",
+        "Fall back to a full-file object scan",
+        "Walk the page tree",
+        "Load fonts once per document",
+        "Interpret each content stream",
+        "Write Markdown",
+        "Collect spans",
+        "Measure glyph widths",
+        "Group spans into lines",
+        "Reconstruct layout",
+        "Closing sentence after the nested lists.",
+    ] {
+        assert!(md.contains(needle), "missing `{needle}`:\n{md}");
+    }
+    // Nested bullets currently become a two-column table, and nested
+    // numbered items restart at 1 instead of indenting.
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].rows.len(), 7, "{:?}", tables[0]);
+    assert_eq!(
+        parse_list_items(&md),
+        vec![
+            "Collect spans".to_string(),
+            "Measure glyph widths".to_string(),
+            "Group spans into lines".to_string(),
+            "Reconstruct layout".to_string(),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+#[ignore = "nested bullets are emitted as a table and nested numbers restart"]
+fn nested_lists_reconstruct_indented_markdown_lists() {
+    let md = convert_fixture("nested-lists.pdf");
+    assert!(
+        parse_tables(&md).is_empty(),
+        "nested bullets should not become a table:\n{md}"
+    );
+    assert_order(
+        &md,
+        &[
+            "- Parse the file header",
+            "- Check the PDF magic bytes",
+            "- Locate the startxref offset",
+            "- Fall back to a full-file object scan",
+            "- Walk the page tree",
+            "- Write Markdown",
+            "1. Collect spans",
+            "Measure glyph widths",
+            "Group spans into lines",
+            "2. Reconstruct layout",
+        ],
+    );
+    let items = parse_list_items(&md);
+    assert!(
+        items.len() >= 12,
+        "expected nested bullet and numbered items, got {items:?}\n{md}"
+    );
+}
+
+#[test]
+fn table_footnotes_recover_table_markers_and_note_text() {
+    let md = convert_fixture("table-footnotes.pdf");
+    // pdfLaTeX section title currently lands as H3 via the title-case heuristic.
+    assert_eq!(
+        parse_headings(&md),
+        vec![(3, "Table and Footnotes Fixture".to_string())],
+        "{md}"
+    );
+    assert!(
+        md.contains("Body text cites a measurement.<sup>1</sup>"),
+        "{md}"
+    );
+    assert!(
+        md.contains("A second sentence carries another note.<sup>2</sup>"),
+        "{md}"
+    );
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Metric", "Count", "Share"]);
+    assert_eq!(tables[0].rows.len(), 3, "{:?}", tables[0]);
+    assert_eq!(tables[0].rows[0], vec!["Inflate", "12", "21%"]);
+    assert_eq!(tables[0].rows[1], vec!["Extract", "28", "48%"]);
+    assert_eq!(tables[0].rows[2], vec!["Format", "18", "31%"]);
+    assert!(
+        md.contains("The first footnote explains the measurement source."),
+        "{md}"
+    );
+    assert!(
+        md.contains("The second footnote records the rounding rule."),
+        "{md}"
+    );
+    // Caption and closing paragraph currently share one line; footnote
+    // bodies currently run together as `1The first... 2The second...`.
+    assert!(
+        md.contains(
+            "Table 1: Stage timings for the fixture document. Closing paragraph after the table and footnotes."
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("1The first footnote explains the measurement source. 2The second footnote records the rounding rule."),
+        "{md}"
+    );
+}
+
+#[test]
+#[ignore = "footnote bodies lose the marker space and the table caption joins the next paragraph"]
+fn table_footnotes_separate_caption_and_note_bodies() {
+    let md = convert_fixture("table-footnotes.pdf");
+    assert!(
+        md.contains("Table 1: Stage timings for the fixture document.\n"),
+        "caption should stay its own paragraph:\n{md}"
+    );
+    assert!(
+        md.contains("Closing paragraph after the table and footnotes."),
+        "{md}"
+    );
+    assert!(
+        md.contains("1 The first footnote explains the measurement source.")
+            || md.contains("[^1]: The first footnote explains the measurement source."),
+        "footnote body should keep a separator after the marker:\n{md}"
+    );
+}
