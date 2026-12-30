@@ -29,9 +29,11 @@ use crate::{convert_pdf_to_markdown, ConvertOptions, ExtractedImage};
 pub struct PdfmdImage {
     /// `img-NNN.ext`, UTF-8, not NUL-terminated.
     pub filename: *const u8,
+    /// Length of [`filename`](Self::filename) in bytes.
     pub filename_len: usize,
     /// Encoded file bytes, ready to write to `dir/filename`.
     pub bytes: *const u8,
+    /// Length of [`bytes`](Self::bytes).
     pub bytes_len: usize,
 }
 
@@ -39,12 +41,17 @@ pub struct PdfmdImage {
 /// non-null; `images` is non-null only when `image_count` is greater than 0.
 #[repr(C)]
 pub struct PdfmdResult {
+    /// UTF-8 Markdown, not NUL-terminated. Null when [`error`](Self::error) is set.
     pub markdown: *const u8,
+    /// Length of [`markdown`](Self::markdown) in bytes.
     pub markdown_len: usize,
+    /// Extracted images. Null when [`image_count`](Self::image_count) is 0.
     pub images: *const PdfmdImage,
+    /// Number of entries at [`images`](Self::images).
     pub image_count: usize,
     /// UTF-8 message, not NUL-terminated. Null when the conversion succeeded.
     pub error: *const u8,
+    /// Length of [`error`](Self::error) in bytes.
     pub error_len: usize,
     /// Opaque handle owning every buffer above. Do not dereference; pass the
     /// whole result back to [`pdfmd_result_free`].
@@ -53,6 +60,7 @@ pub struct PdfmdResult {
     /// `empty_page_count` is 0. Appended so the fields above keep their
     /// offsets for callers built against an older header.
     pub empty_pages: *const usize,
+    /// Number of entries at [`empty_pages`](Self::empty_pages).
     pub empty_page_count: usize,
     /// Total pages in the document, including pages skipped by a selection.
     /// Appended so earlier field offsets stay the same. 0 on failure.

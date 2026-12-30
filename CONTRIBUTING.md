@@ -2,8 +2,8 @@
 
 Development commands, layout, and review rules live in [AGENTS.md](AGENTS.md).
 `[dependencies]` stays empty, the MSRV is Rust 1.70, and every change
-keeps `cargo fmt`, `cargo clippy`, and `cargo test` green. The CI
-commands are in [AGENTS.md](AGENTS.md).
+keeps `cargo fmt`, `cargo clippy`, `cargo test`, and `cargo doc` green.
+The CI commands are in [AGENTS.md](AGENTS.md).
 
 `profile`, `opendataloader`, and `quality` are dev harnesses behind the
 `dev-harness` feature, so `cargo install` does not put them on `PATH`:
@@ -12,6 +12,45 @@ commands are in [AGENTS.md](AGENTS.md).
 cargo run --release --bin profile --features dev-harness
 cargo run --release --bin quality --features dev-harness -- audit tests/fixtures/sample.pdf
 ```
+
+## Fuzzing
+
+`fuzz/` is a separate cargo-fuzz crate. It is not a workspace member of
+the library, it is excluded from `cargo package`, and it does not add
+anything to `[dependencies]`. Nightly Rust and `cargo-fuzz` are required:
+
+```sh
+rustup toolchain install nightly
+cargo +nightly install cargo-fuzz
+cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+# Image extraction of `sample.pdf` writes tens of megabytes of PNG, and ASan
+# makes that several seconds, so this target needs a longer timeout.
+cargo +nightly fuzz run convert_images -- -max_len=65536 -timeout=30 -rss_limit_mb=2048
+cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cff -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cmap -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+```
+
+`convert` feeds arbitrary bytes to `convert_pdf_to_markdown` with default
+options. `convert_images` does the same with page breaks and image
+extraction enabled. `sfnt`, `cff`, and `cmap` call the TrueType/OpenType
+`cmap` reader, the CFF charset parser, and the ToUnicode / Encoding CMap
+parsers on raw bytes. Seed files live in `fuzz/corpus/<target>/` and include
+`tests/fixtures/sample.pdf` plus a few small hand-built inputs. libFuzzer
+writes newly discovered cases next to those seeds; only files named
+`seed-*` are committed.
+
+A crash, timeout, or OOM is saved under `fuzz/artifacts/<target>/`.
+Reproduce and shrink it with:
+
+```sh
+cargo +nightly fuzz run convert fuzz/artifacts/convert/crash-<hash>
+cargo +nightly fuzz tmin convert fuzz/artifacts/convert/crash-<hash>
+```
+
+Malformed PDFs must return `PdfError` or degrade; they must not panic,
+hang, or allocate without bound. After a fix, add a regression test with
+the minimized bytes under the normal `cargo test` suite.
 
 ## First contribution
 
@@ -28,6 +67,8 @@ cargo run --release --bin quality --features dev-harness -- audit tests/fixtures
    cargo fmt --all --check
    cargo clippy --all-targets --all-features -- -D warnings
    cargo test --all-targets --all-features
+   cargo test --doc --all-features
+   RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
    ```
 
 4. `profile`, `quality`, and `opendataloader` are development harnesses and require
@@ -36,6 +77,16 @@ cargo run --release --bin quality --features dev-harness -- audit tests/fixtures
    [feature](.github/ISSUE_TEMPLATE/feature.yml), or
    [performance](.github/ISSUE_TEMPLATE/performance.yml) issue form when needed, and
    the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for your PR.
+
+## GitHub Actions
+
+Third-party actions in [`.github/workflows/`](.github/workflows/) are pinned
+to a full commit SHA, with the release tag in a trailing comment
+(`owner/action@<40-char-sha> # vX.Y.Z`). Do not replace a pin with a
+floating tag such as `@v7`. Dependabot watches the `github-actions`
+ecosystem and opens pull requests when a pin can move. Workflows default
+to `permissions: contents: read`; grant a wider token only on the job
+that needs it.
 
 ## Releasing
 
@@ -114,5 +165,5 @@ The release is built with the runner's stable toolchain, not with the
 
 Do not publish the Python package. The `pdfmd` name on PyPI belongs to
 an unrelated project. The bindings require Python 3.11 or later, and
-building them needs setuptools 84.1.0 or newer. Bindings stay
-`pip install ./python` from a checkout.
+building them needs setuptools 84.1.0 or newer. The installed package
+ships `py.typed`. Bindings stay `pip install ./python` from a checkout.

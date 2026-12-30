@@ -1,24 +1,36 @@
+#![warn(missing_docs)]
+
 //! Convert PDF documents into Markdown with zero runtime dependencies.
 //!
 //! The crate owns the path from bytes to Markdown: xref and object streams,
 //! DEFLATE, fonts and ToUnicode CMaps, content operators, and layout
 //! heuristics. Positioned spans are reconstructed into columns, GFM tables,
-//! headings, lists, and emphasis. Encrypted PDFs and `LZWDecode` return
+//! headings, lists, emphasis, and URI links. Encrypted PDFs and `LZWDecode` return
 //! [`Error`].
 //!
 //! [`ffi`] exposes the same conversion over a C ABI; the `python/` package
-//! binds it with `ctypes`.
+//! binds it with `ctypes`. Call [`convert_pdf_to_markdown`] with the PDF
+//! bytes; the CLI and Python bindings read files and URLs themselves.
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```
 //! use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
 //!
-//! # fn convert(pdf_bytes: &[u8]) -> pdfmd::Result<()> {
+//! # let pdf_bytes = b"%PDF-1.4
+//! # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+//! # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+//! # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+//! # 4 0 obj <</Length 26>>
+//! # stream
+//! # BT /F1 12 Tf (Hello) Tj ET
+//! # endstream
+//! # endobj
+//! # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+//! # ";
 //! let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
-//! print!("{}", result.markdown);
-//! # Ok(())
-//! # }
+//! assert!(result.markdown.contains("Hello"));
+//! # Ok::<(), pdfmd::Error>(())
 //! ```
 
 mod extract;
@@ -28,14 +40,48 @@ mod pages;
 mod pdf;
 mod util;
 
-use pdf::PdfError;
+/// Parser entry points used by the cargo-fuzz crate.
+#[cfg(feature = "fuzzing")]
+pub use extract::fuzz_api;
 
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
+pub use pdf::PdfError;
 
 use heuristics::format_pages_with_indices;
 
 /// Options controlling a PDF → Markdown conversion.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 6 0 R>> endobj
+/// # 4 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # 6 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 7 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (World) Tj ET
+/// # endstream
+/// # endobj
+/// # ";
+/// let opts = ConvertOptions {
+///     include_page_breaks: true,
+///     pages: Some("1,2"),
+///     ..ConvertOptions::default()
+/// };
+/// let result = convert_pdf_to_markdown(pdf_bytes, &opts)?;
+/// assert!(result.markdown.contains("---"));
+/// assert_eq!(result.page_count, 2);
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
 #[derive(Default, Clone, Copy)]
 pub struct ConvertOptions<'a> {
     /// Insert a `---` horizontal rule between pages.
@@ -59,7 +105,31 @@ pub struct ConvertOptions<'a> {
 }
 
 /// Result of a PDF → Markdown conversion.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 6 0 R>> endobj
+/// # 4 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # 6 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # ";
+/// let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
+/// assert!(result.markdown.contains("Hello"));
+/// assert_eq!(result.page_count, 2);
+/// assert_eq!(result.empty_pages, vec![2]);
+/// assert!(result.images.is_empty());
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
 pub struct ConvertResult {
+    /// Reconstructed Markdown, always ending in a newline.
     pub markdown: String,
     /// Images extracted alongside the markdown. Empty when
     /// [`ConvertOptions::image_dir`] is `None`. The caller is responsible
@@ -81,6 +151,40 @@ pub struct ConvertResult {
 }
 
 /// Top-level error returned from [`convert_pdf_to_markdown`].
+///
+/// This is [`PdfError`]. Match on the variants to distinguish a non-PDF
+/// input, encryption, a bad page selection, and parse failures.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions, Error};
+///
+/// let err = convert_pdf_to_markdown(b"not a pdf", &ConvertOptions::default())
+///     .err()
+///     .expect("non-PDF input");
+/// assert!(matches!(err, Error::NotPdf));
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+/// # 4 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # ";
+/// let err = convert_pdf_to_markdown(
+///     pdf_bytes,
+///     &ConvertOptions {
+///         pages: Some("9"),
+///         ..ConvertOptions::default()
+///     },
+/// )
+/// .err()
+/// .expect("page 9 is outside a one-page document");
+/// assert!(matches!(err, Error::InvalidPages(_)));
+/// ```
 pub type Error = PdfError;
 /// Convenience alias used throughout the public API.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -95,6 +199,33 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// listed in [`ConvertResult::empty_pages`] and contribute no text.
 /// [`ConvertOptions::pages`] limits conversion to a 1-based selection;
 /// [`ConvertResult::page_count`] is still the document's total page count.
+/// Pass the PDF bytes; the CLI and Python `convert_file` read paths for you.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+/// # 4 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # ";
+/// let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
+/// assert_eq!(result.markdown, "# Hello\n");
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`Error::NotPdf`] when the bytes are not a PDF,
+/// [`Error::Encrypted`] for encrypted files, [`Error::InvalidPages`] for a
+/// bad [`ConvertOptions::pages`] spec, and the parse variants when the
+/// document cannot be read even after xref repair.
 pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Result<ConvertResult> {
     let extracted = extract_document(pdf_bytes, opts.image_dir.is_some(), opts.pages)?;
 
@@ -127,6 +258,7 @@ pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Resul
         rewrite_image_marks(&mut markdown, dir);
     }
 
+    merge_continued_links(&mut markdown);
     promote_document_title(&mut markdown);
     ensure_trailing_newline(&mut markdown);
     Ok(ConvertResult {
@@ -201,13 +333,41 @@ fn rewrite_image_marks(markdown: &mut String, dir: &str) {
     *markdown = out;
 }
 
+/// Wrap `label` as a CommonMark link to `dest`.
+pub(crate) fn markdown_link(label: &str, dest: &str) -> String {
+    format!(
+        "[{}]({})",
+        markdown_link_label(label),
+        markdown_link_destination(dest)
+    )
+}
+
+fn markdown_link_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push('\\');
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+            continue;
+        }
+        if matches!(c, '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Format `path` as a CommonMark link destination.
 ///
 /// Bare destinations cannot contain spaces, ASCII controls, a leading `<`,
 /// unbalanced parentheses, or a backslash that would escape the next
 /// character. Those paths use the `<...>` form. Paths that already parse as
 /// a bare destination are returned unchanged so ordinary output stays put.
-fn markdown_link_destination(path: &str) -> String {
+pub(crate) fn markdown_link_destination(path: &str) -> String {
     if is_bare_commonmark_destination(path) {
         return path.to_string();
     }
@@ -256,6 +416,174 @@ fn is_bare_commonmark_destination(path: &str) -> bool {
         }
     }
     depth == 0
+}
+
+/// Join `[a](u) [b](u)` pairs left by wrapped lines of one URI link.
+fn merge_continued_links(markdown: &mut String) {
+    if !markdown.contains("](") {
+        return;
+    }
+    let src = std::mem::take(markdown);
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        let Some(rel) = src[i..].find("](") else {
+            out.push_str(&src[i..]);
+            break;
+        };
+        let close = i + rel;
+        out.push_str(&src[i..close]);
+        let after = &src[close + 2..];
+        let Some((dest, consumed)) = read_link_destination(after) else {
+            out.push_str("](");
+            i = close + 2;
+            continue;
+        };
+        let mut end = close + 2 + consumed;
+        let mut label_extra = String::new();
+        loop {
+            let tail = &src[end..];
+            let next = if let Some(stripped) = tail.strip_prefix(" [") {
+                Some((" ", stripped, 2usize))
+            } else {
+                tail.strip_prefix('[')
+                    .map(|stripped| ("", stripped, 1usize))
+            };
+            let Some((_gap, rest, skip)) = next else {
+                break;
+            };
+            let Some(label_end) = rest.find("](") else {
+                break;
+            };
+            let next_after = &rest[label_end + 2..];
+            let Some((dest2, consumed2)) = read_link_destination(next_after) else {
+                break;
+            };
+            if dest2 != dest {
+                break;
+            }
+            let next_label = &rest[..label_end];
+            append_merged_label(&mut out, &mut label_extra, next_label, &src);
+            end += skip + label_end + 2 + consumed2;
+        }
+        out.push_str(&label_extra);
+        out.push_str("](");
+        out.push_str(dest);
+        out.push(')');
+        i = end;
+    }
+    *markdown = out;
+}
+
+fn append_merged_label(out: &mut String, extra: &mut String, next: &str, src: &str) {
+    let left = if extra.is_empty() {
+        label_tail(out)
+    } else {
+        extra.as_str()
+    };
+    if url_label_wrap(left, next) {
+        extra.push_str(next);
+        return;
+    }
+    if left.ends_with('-') && next.starts_with(char::is_lowercase) {
+        if !keep_merged_compound(src, left, next) {
+            if extra.ends_with('-') {
+                extra.pop();
+            } else if out.ends_with('-') {
+                out.pop();
+            }
+        }
+        extra.push_str(next);
+        return;
+    }
+    if !left.is_empty() && !left.ends_with(' ') && !next.starts_with(' ') {
+        extra.push(' ');
+    }
+    extra.push_str(next);
+}
+
+fn label_tail(out: &str) -> &str {
+    out.rsplit('[').next().unwrap_or(out)
+}
+
+fn url_label_wrap(left: &str, next: &str) -> bool {
+    let left = left.trim_end();
+    let next = next.trim_start();
+    let Some(first) = next.chars().next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || matches!(first, '/' | '.' | '-' | '_' | '?' | '#')) {
+        return false;
+    }
+    let token = left.rsplit(char::is_whitespace).next().unwrap_or(left);
+    let token = token.trim_start_matches(['(', '[', '<']);
+    let url = token.to_ascii_lowercase();
+    if !(url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("http\\://")
+        || url.starts_with("https\\://")
+        || url.starts_with("www."))
+    {
+        return false;
+    }
+    url.ends_with("://")
+        || url.ends_with('/')
+        || url.ends_with('.')
+        || url.ends_with('-')
+        || url.ends_with('?')
+        || url.ends_with('&')
+        || url.ends_with('=')
+        || first == '/'
+        || first == '.'
+}
+
+fn keep_merged_compound(src: &str, left: &str, next: &str) -> bool {
+    let left = left.trim_end_matches('-');
+    let l = left
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    let r = next
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    if l.is_empty() || r.is_empty() {
+        return false;
+    }
+    let compound = format!("{l}-{r}");
+    src.to_ascii_lowercase()
+        .contains(&compound.to_ascii_lowercase())
+}
+
+fn read_link_destination(s: &str) -> Option<(&str, usize)> {
+    if s.starts_with('<') {
+        let bytes = s.as_bytes();
+        let mut i = 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'>' if bytes.get(i + 1) == Some(&b')') => {
+                    return Some((&s[..i + 1], i + 2));
+                }
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some((&s[..i], i + 1)),
+            ')' => depth -= 1,
+            '\\' => {
+                let _ = chars.next();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Promote the first paragraph of the document to an H1 — that's the
@@ -321,6 +649,53 @@ mod tests {
         let mut punct = "\u{0001}img-001.png\u{0001}".to_string();
         rewrite_image_marks(&mut punct, "figs(");
         assert_eq!(punct, "![](<figs(/img-001.png>)");
+    }
+
+    #[test]
+    fn markdown_link_escapes_label_and_destination() {
+        assert_eq!(
+            markdown_link("docs", "https://example.com"),
+            "[docs](https://example.com)"
+        );
+        assert_eq!(
+            markdown_link("see [docs]", "https://example.com/a b"),
+            "[see \\[docs\\]](<https://example.com/a b>)"
+        );
+        assert_eq!(
+            markdown_link("see \\[docs\\]", "https://example.com/a) b"),
+            "[see \\[docs\\]](<https://example.com/a) b>)"
+        );
+        assert_eq!(
+            markdown_link("docs", "https://example.com/a) b"),
+            "[docs](<https://example.com/a) b>)"
+        );
+    }
+
+    #[test]
+    fn merge_continued_links_joins_wrapped_runs_of_one_uri() {
+        let mut s = String::from(
+            "see [linked title](https://example.com/p) [continues](https://example.com/p) now",
+        );
+        merge_continued_links(&mut s);
+        assert_eq!(s, "see [linked title continues](https://example.com/p) now");
+        let mut different = String::from("[a](https://a.example) [b](https://b.example)");
+        merge_continued_links(&mut different);
+        assert_eq!(different, "[a](https://a.example) [b](https://b.example)");
+
+        let mut url = String::from(
+            "[https://ai.meta.](https://ai.meta.com/blog) [com/blog](https://ai.meta.com/blog)",
+        );
+        merge_continued_links(&mut url);
+        assert_eq!(url, "[https://ai.meta.com/blog](https://ai.meta.com/blog)");
+
+        let mut compound = String::from(
+            "Efficient test-time scaling [Efficient test-](https://example.com/p) [time scaling](https://example.com/p)",
+        );
+        merge_continued_links(&mut compound);
+        assert!(
+            compound.contains("[Efficient test-time scaling](https://example.com/p)"),
+            "{compound}"
+        );
     }
 
     #[test]

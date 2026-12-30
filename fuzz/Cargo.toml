@@ -1,0 +1,55 @@
+[package]
+name = "pdfmd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.pdfmd]
+path = ".."
+features = ["fuzzing"]
+
+# Own workspace so the parent crate's default `cargo build` / `cargo test`
+# never compile libFuzzer or pull this crate into the published package.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "convert_images"
+path = "fuzz_targets/convert_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sfnt"
+path = "fuzz_targets/sfnt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cff"
+path = "fuzz_targets/cff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cmap"
+path = "fuzz_targets/cmap.rs"
+test = false
+doc = false
+bench = false

@@ -191,11 +191,7 @@ impl<'a> Parser<'a> {
             self.pos = start;
             return self.read_keyword();
         }
-        let n = std::str::from_utf8(&self.bytes[start..self.pos])
-            .ok()
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(0.0);
-        Token::Num(n)
+        Token::Num(parse_content_number(&self.bytes[start..self.pos]))
     }
 
     fn read_literal_string(&mut self) -> Token<'a> {
@@ -544,6 +540,83 @@ fn unescape_literal(raw: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Powers of ten that are exact in `f64` (`10^0` ..= `10^15`).
+const POW10_F64: [f64; 16] = [
+    1.0,
+    10.0,
+    100.0,
+    1_000.0,
+    10_000.0,
+    100_000.0,
+    1_000_000.0,
+    10_000_000.0,
+    100_000_000.0,
+    1_000_000_000.0,
+    10_000_000_000.0,
+    100_000_000_000.0,
+    1_000_000_000_000.0,
+    10_000_000_000_000.0,
+    100_000_000_000_000.0,
+    1_000_000_000_000_000.0,
+];
+
+/// Parse a PDF content-stream number. Short decimals stay on a byte path so
+/// the tokenizer does not pay `from_utf8` + `f32::from_str` on every `Td`/`Tm`.
+/// Long mantissas fall back to the standard parser so the `f32` value matches.
+fn parse_content_number(bytes: &[u8]) -> f32 {
+    if let Some(v) = parse_short_number(bytes) {
+        return v;
+    }
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.0)
+}
+
+fn parse_short_number(bytes: &[u8]) -> Option<f32> {
+    let mut i = 0;
+    let mut neg = false;
+    match bytes.first().copied() {
+        Some(b'+') => i = 1,
+        Some(b'-') => {
+            neg = true;
+            i = 1;
+        }
+        _ => {}
+    }
+    let mut mantissa: u64 = 0;
+    let mut digits = 0usize;
+    let mut seen_dot = false;
+    let mut frac_digits = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'0'..=b'9' => {
+                digits += 1;
+                // 15 digits fit in the f64 mantissa; longer values fall back.
+                if digits > 15 {
+                    return None;
+                }
+                mantissa = mantissa * 10 + u64::from(bytes[i] - b'0');
+                if seen_dot {
+                    frac_digits += 1;
+                }
+            }
+            b'.' if !seen_dot => seen_dot = true,
+            _ => return None,
+        }
+        i += 1;
+    }
+    if digits == 0 {
+        return None;
+    }
+    let mut value = mantissa as f64;
+    if frac_digits > 0 {
+        value /= POW10_F64[frac_digits];
+    }
+    let value = value as f32;
+    Some(if neg { -value } else { value })
 }
 
 #[cfg(test)]
@@ -980,5 +1053,75 @@ mod tests {
         for _ in 0..8 {
             let _ = describe(&p.next_token());
         }
+    }
+
+    fn std_parse(bytes: &[u8]) -> f32 {
+        std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.0)
+    }
+
+    #[test]
+    fn content_number_matches_std_parse() {
+        let cases: &[&[u8]] = &[
+            b"0",
+            b"12",
+            b"+12",
+            b"-14",
+            b"100",
+            b"9.9626",
+            b"-1.5",
+            b"0.25",
+            b".5",
+            b"5.",
+            b"+0.001",
+            b"72.0",
+            b"3.14159265",
+            b"16777216",
+            b"16777217",
+            b"999999999999999",
+            b"0.0000001",
+            b"1234567.89",
+        ];
+        for case in cases {
+            assert_eq!(
+                parse_content_number(case),
+                std_parse(case),
+                "{}",
+                std::str::from_utf8(case).unwrap()
+            );
+        }
+        // Exhaustive short decimals: every 1-4 digit mantissa with 0-6 frac digits.
+        for n in 0..2000u32 {
+            for frac in 0..7u32 {
+                let s = if frac == 0 {
+                    format!("{n}")
+                } else {
+                    format!("{n:.prec$}", prec = frac as usize)
+                };
+                let bytes = s.as_bytes();
+                assert_eq!(parse_content_number(bytes), std_parse(bytes), "{s}");
+                let neg = format!("-{s}");
+                assert_eq!(
+                    parse_content_number(neg.as_bytes()),
+                    std_parse(neg.as_bytes()),
+                    "{neg}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_content_number_falls_back_to_std_parse() {
+        let long = b"1.234567890123456789";
+        assert_eq!(parse_content_number(long), std_parse(long));
+        assert!(parse_short_number(long).is_none());
+        assert!(parse_short_number(b"").is_none());
+        assert!(parse_short_number(b"+").is_none());
+        assert!(parse_short_number(b".").is_none());
+        assert!(parse_short_number(b"1.2.3").is_none());
+        assert!(parse_short_number(b"12a").is_none());
+        assert_eq!(parse_content_number(b"12a"), 0.0);
     }
 }

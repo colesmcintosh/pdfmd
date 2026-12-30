@@ -56,14 +56,16 @@ fn reverse_cmap(cmap: &[u8]) -> HashMap<u32, String> {
     };
     let mut best: Option<(u8, &[u8])> = None;
     for i in 0..num as usize {
-        let rec = 4 + i * 8;
+        let Some(rec) = i.checked_mul(8).and_then(|n| n.checked_add(4)) else {
+            break;
+        };
         let Some(platform) = read_u16(cmap, rec) else {
             break;
         };
-        let Some(encoding) = read_u16(cmap, rec + 2) else {
+        let Some(encoding) = read_u16(cmap, rec.saturating_add(2)) else {
             break;
         };
-        let Some(offset) = read_u32(cmap, rec + 4) else {
+        let Some(offset) = read_u32(cmap, rec.saturating_add(4)) else {
             break;
         };
         let Some(sub) = cmap.get(offset as usize..) else {
@@ -175,10 +177,16 @@ fn visit_format6(sub: &[u8], emit: &mut impl FnMut(u32, u32)) {
         return;
     };
     for i in 0..count as usize {
-        let Some(gid) = read_u16(sub, 10 + i * 2) else {
+        let Some(pos) = i.checked_mul(2).and_then(|n| n.checked_add(10)) else {
             break;
         };
-        emit(first as u32 + i as u32, gid as u32);
+        let Some(gid) = read_u16(sub, pos) else {
+            break;
+        };
+        let Some(code) = (first as u32).checked_add(i as u32) else {
+            break;
+        };
+        emit(code, gid as u32);
     }
 }
 
@@ -246,13 +254,19 @@ fn visit_format12(sub: &[u8], emit: &mut impl FnMut(u32, u32)) {
     let Some(n_groups) = read_u32(sub, 12) else {
         return;
     };
+    // Each group is 12 bytes after the 16-byte header. Cap the declared
+    // count so a hostile nGroups cannot walk billions of missing records.
+    let max_groups = sub.len().saturating_sub(16) / 12;
+    let n_groups = (n_groups as usize).min(max_groups);
     let mut emitted = 0usize;
-    for i in 0..n_groups as usize {
-        let base = 16 + i * 12;
+    for i in 0..n_groups {
+        let Some(base) = i.checked_mul(12).and_then(|n| n.checked_add(16)) else {
+            return;
+        };
         let (Some(start), Some(end), Some(start_gid)) = (
             read_u32(sub, base),
-            read_u32(sub, base + 4),
-            read_u32(sub, base + 8),
+            read_u32(sub, base.saturating_add(4)),
+            read_u32(sub, base.saturating_add(8)),
         ) else {
             return;
         };
@@ -267,7 +281,14 @@ fn visit_format12(sub: &[u8], emit: &mut impl FnMut(u32, u32)) {
             if emitted >= MAX_CMAP_MAPPINGS {
                 return;
             }
-            emit(start + offset, start_gid + offset);
+            // `start` / `start_gid` are attacker-controlled u32s; adding
+            // `offset` panics in debug when either is near u32::MAX.
+            let (Some(code), Some(gid)) =
+                (start.checked_add(offset), start_gid.checked_add(offset))
+            else {
+                break;
+            };
+            emit(code, gid);
             emitted += 1;
         }
     }
@@ -494,5 +515,57 @@ mod tests {
         let mut data = vec![0x00, 0x01, 0x00, 0x00, 0x00, 65];
         data.resize(12, 0);
         assert!(table(&data, b"cmap").is_none());
+    }
+
+    fn pack_format12(start: u32, end: u32, start_gid: u32) -> Vec<u8> {
+        let mut sub = Vec::new();
+        sub.extend_from_slice(&12u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&28u32.to_be_bytes());
+        sub.extend_from_slice(&0u32.to_be_bytes());
+        sub.extend_from_slice(&1u32.to_be_bytes());
+        sub.extend_from_slice(&start.to_be_bytes());
+        sub.extend_from_slice(&end.to_be_bytes());
+        sub.extend_from_slice(&start_gid.to_be_bytes());
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&10u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&sub);
+        pack_sfnt(b"OTTO", &[(b"cmap", cmap)])
+    }
+
+    #[test]
+    fn format12_gid_near_u32_max_does_not_panic() {
+        // start_gid + offset overflows u32 once the range walks past 1.
+        let otto = pack_format12(0x41, 0x43, u32::MAX - 1);
+        let map = gid_to_unicode(&otto);
+        assert_eq!(map.get(&(u32::MAX - 1)).map(String::as_str), Some("A"));
+        assert_eq!(map.get(&u32::MAX).map(String::as_str), Some("B"));
+        assert!(!map.contains_key(&0));
+    }
+
+    #[test]
+    fn format12_codepoint_near_u32_max_does_not_panic() {
+        let otto = pack_format12(u32::MAX - 1, u32::MAX, 1);
+        // Those codes are not Unicode scalars, so the reverse map stays empty.
+        assert!(gid_to_unicode(&otto).is_empty());
+    }
+
+    #[test]
+    fn format12_huge_group_count_stops_at_buffer_end() {
+        let mut otto = pack_format12(0x41, 0x41, 1);
+        // Overwrite nGroups with a value far larger than the subtable.
+        if let Some(cmap) = table(&otto, b"cmap") {
+            let n_groups_at = {
+                let cmap_off = otto.windows(cmap.len()).position(|w| w == cmap).unwrap();
+                cmap_off + 12 + 12
+            };
+            otto[n_groups_at..n_groups_at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        }
+        let map = gid_to_unicode(&otto);
+        assert_eq!(map.get(&1).map(String::as_str), Some("A"));
     }
 }

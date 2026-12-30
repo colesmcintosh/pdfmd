@@ -3,6 +3,12 @@
 *.pdf
 *.md.bak
 !tests/fixtures/*.pdf
+!fuzz/corpus/**/*.pdf
+
+# cargo-fuzz build output; seed corpus files stay tracked via fuzz/.gitignore
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
 
 # Python bindings: build output and the shared library copied in by setup.py
 __pycache__/

@@ -59,6 +59,158 @@ impl EncodingCMap {
     }
 }
 
+/// Unicode encoding form of a predefined Adobe CJK CMap. Character codes
+/// *are* Unicode, so extraction does not need the tables that map those
+/// codes onto CIDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnicodeCMap {
+    /// UCS-2, two-byte BMP codes. Surrogate code units are not valid.
+    Ucs2,
+    Utf8,
+    /// UTF-16BE. BMP codes are two bytes; supplementary planes are a
+    /// four-byte surrogate pair.
+    Utf16,
+    Utf32,
+}
+
+impl UnicodeCMap {
+    /// Nominal source-code width. UTF-16 supplementary codes and UTF-8
+    /// multi-byte sequences are longer; callers that need the real length
+    /// walk with [`walk_unicode_cmap`].
+    pub fn code_width(self) -> usize {
+        match self {
+            Self::Utf8 => 1,
+            Self::Ucs2 | Self::Utf16 => 2,
+            Self::Utf32 => 4,
+        }
+    }
+}
+
+/// Classify a Type 0 `/Encoding` name as a predefined Unicode CJK CMap.
+/// Names such as `GBK-EUC-H` need large CID tables and return `None`.
+pub fn predefined_unicode_cmap(name: &[u8]) -> Option<UnicodeCMap> {
+    if name.len() < 8 || !name.starts_with(b"Uni") {
+        return None;
+    }
+    if !(name.ends_with(b"-H") || name.ends_with(b"-V")) {
+        return None;
+    }
+    if name_contains(name, b"-UTF16-") {
+        Some(UnicodeCMap::Utf16)
+    } else if name_contains(name, b"-UTF32-") {
+        Some(UnicodeCMap::Utf32)
+    } else if name_contains(name, b"-UTF8-") {
+        Some(UnicodeCMap::Utf8)
+    } else if name_contains(name, b"-UCS2-") {
+        Some(UnicodeCMap::Ucs2)
+    } else {
+        None
+    }
+}
+
+fn name_contains(name: &[u8], needle: &[u8]) -> bool {
+    name.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Decode a showing-string whose character codes use a predefined Unicode
+/// CMap. Invalid units and C0/C1 controls are skipped; the walk always
+/// advances so a truncated sequence cannot stall extraction.
+pub fn decode_predefined_unicode(kind: UnicodeCMap, bytes: &[u8], out: &mut String) {
+    walk_unicode_cmap(kind, bytes, |ch, _| {
+        if let Some(ch) = ch {
+            if !ch.is_control() {
+                out.push(ch);
+            }
+        }
+    });
+}
+
+/// Invoke `on_code` once per character code. The scalar is `None` when the
+/// code is truncated or not a Unicode scalar; `nbytes` is how far the walk
+/// advanced and is always at least 1.
+pub fn walk_unicode_cmap(
+    kind: UnicodeCMap,
+    bytes: &[u8],
+    mut on_code: impl FnMut(Option<char>, usize),
+) {
+    let mut i = 0;
+    while i < bytes.len() {
+        let (ch, n) = next_unicode_cmap_unit(kind, &bytes[i..]);
+        let n = n.max(1).min(bytes.len() - i);
+        i += n;
+        on_code(ch, n);
+    }
+}
+
+fn next_unicode_cmap_unit(kind: UnicodeCMap, bytes: &[u8]) -> (Option<char>, usize) {
+    match kind {
+        UnicodeCMap::Ucs2 => next_ucs2(bytes),
+        UnicodeCMap::Utf16 => next_utf16be(bytes),
+        UnicodeCMap::Utf32 => next_utf32be(bytes),
+        UnicodeCMap::Utf8 => next_utf8(bytes),
+    }
+}
+
+fn next_ucs2(bytes: &[u8]) -> (Option<char>, usize) {
+    if bytes.len() < 2 {
+        return (None, bytes.len());
+    }
+    let unit = u16::from_be_bytes([bytes[0], bytes[1]]);
+    // Surrogates are outside the UCS-2 codespace (`<0000>-<D7FF>`, `<E000>-<FFFF>`).
+    if (0xD800..=0xDFFF).contains(&unit) {
+        return (None, 2);
+    }
+    (char::from_u32(unit as u32), 2)
+}
+
+fn next_utf16be(bytes: &[u8]) -> (Option<char>, usize) {
+    if bytes.len() < 2 {
+        return (None, bytes.len());
+    }
+    let unit = u16::from_be_bytes([bytes[0], bytes[1]]);
+    if (0xD800..=0xDBFF).contains(&unit) {
+        if bytes.len() < 4 {
+            return (None, bytes.len());
+        }
+        let low = u16::from_be_bytes([bytes[2], bytes[3]]);
+        if (0xDC00..=0xDFFF).contains(&low) {
+            let cp = 0x10000 + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+            return (char::from_u32(cp), 4);
+        }
+        return (None, 2);
+    }
+    if (0xDC00..=0xDFFF).contains(&unit) {
+        return (None, 2);
+    }
+    (char::from_u32(unit as u32), 2)
+}
+
+fn next_utf32be(bytes: &[u8]) -> (Option<char>, usize) {
+    if bytes.len() < 4 {
+        return (None, bytes.len());
+    }
+    let cp = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    (char::from_u32(cp), 4)
+}
+
+fn next_utf8(bytes: &[u8]) -> (Option<char>, usize) {
+    let lead = bytes[0];
+    let want = match lead {
+        0x00..=0x7F => 1,
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return (None, 1),
+    };
+    if bytes.len() < want {
+        return (None, bytes.len());
+    }
+    match std::str::from_utf8(&bytes[..want]) {
+        Ok(s) => (s.chars().next(), want),
+        Err(_) => (None, 1),
+    }
+}
+
 /// Parse the body of a `ToUnicode` stream.
 pub fn parse(data: &[u8]) -> CMap {
     let mut cmap = CMap {
@@ -199,9 +351,10 @@ fn take_cid(tokens: &[Token], i: &mut usize) -> Option<u32> {
     while let Some(tok) = tokens.get(*i) {
         match tok {
             Token::Number(n) if *n >= 0 => {
-                let cid = *n as u32;
                 *i += 1;
-                return Some(cid);
+                // A CID wider than u32 is not a usable mapping. Stop the
+                // block rather than truncating into a different character.
+                return u32::try_from(*n).ok();
             }
             Token::Keyword(_) => return None,
             _ => *i += 1,
@@ -334,7 +487,7 @@ fn add_to_last_u16(bytes: &mut [u8], offset: u32) {
         return;
     }
     let n = bytes.len();
-    let last = u16::from_be_bytes([bytes[n - 2], bytes[n - 1]]) as u32 + offset;
+    let last = (u16::from_be_bytes([bytes[n - 2], bytes[n - 1]]) as u32).wrapping_add(offset);
     let last = (last & 0xFFFF) as u16;
     let new_bytes = last.to_be_bytes();
     bytes[n - 2] = new_bytes[0];
@@ -874,6 +1027,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_encoding_skips_cid_wider_than_u32() {
+        let src = b"\
+            1 begincidchar
+            <0001> 4294967296
+            <0002> 11
+            endcidchar
+        ";
+        let cmap = parse_encoding(src);
+        assert!(cmap.lookup(0x0001).is_none());
+        assert!(cmap.lookup(0x0002).is_none());
+    }
+
+    #[test]
     fn parse_encoding_skips_notdef_and_oversized_ranges() {
         let src = b"\
             1 beginnotdefchar
@@ -908,5 +1074,153 @@ mod tests {
     fn cmap_is_empty_tracks_bf_mappings() {
         assert!(parse(b"1 begincodespacerange <00> <ff> endcodespacerange").is_empty());
         assert!(!parse(b"1 beginbfchar <01> <0041> endbfchar").is_empty());
+    }
+
+    #[test]
+    fn predefined_unicode_cmap_classifies_adobe_names() {
+        assert_eq!(
+            predefined_unicode_cmap(b"UniGB-UCS2-H"),
+            Some(UnicodeCMap::Ucs2)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniGB-UCS2-V"),
+            Some(UnicodeCMap::Ucs2)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniJIS-UCS2-HW-H"),
+            Some(UnicodeCMap::Ucs2)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniJIS-UTF16-H"),
+            Some(UnicodeCMap::Utf16)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniCNS-UTF16-V"),
+            Some(UnicodeCMap::Utf16)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniKS-UTF16-H"),
+            Some(UnicodeCMap::Utf16)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniGB-UTF32-H"),
+            Some(UnicodeCMap::Utf32)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniJISX0213-UTF32-V"),
+            Some(UnicodeCMap::Utf32)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniGB-UTF8-H"),
+            Some(UnicodeCMap::Utf8)
+        );
+        assert_eq!(
+            predefined_unicode_cmap(b"UniJIS2004-UTF16-H"),
+            Some(UnicodeCMap::Utf16)
+        );
+        // Table-based CJK CMaps and Identity encodings are not Unicode forms.
+        assert_eq!(predefined_unicode_cmap(b"GBK-EUC-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"GB-EUC-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"90ms-RKSJ-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"ETen-B5-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"KSCms-UHC-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"Identity-H"), None);
+        assert_eq!(predefined_unicode_cmap(b"UniGB-UCS2"), None);
+        assert_eq!(predefined_unicode_cmap(b"UniGB-UCS2-X"), None);
+        assert_eq!(UnicodeCMap::Ucs2.code_width(), 2);
+        assert_eq!(UnicodeCMap::Utf16.code_width(), 2);
+        assert_eq!(UnicodeCMap::Utf32.code_width(), 4);
+        assert_eq!(UnicodeCMap::Utf8.code_width(), 1);
+    }
+
+    fn decode_unicode(kind: UnicodeCMap, bytes: &[u8]) -> String {
+        let mut out = String::new();
+        decode_predefined_unicode(kind, bytes, &mut out);
+        out
+    }
+
+    #[test]
+    fn ucs2_decodes_bmp_and_skips_surrogates_controls_and_truncation() {
+        // 'A', 中 (U+4E2D), C0 NUL skipped, truncated trailing byte ignored.
+        assert_eq!(
+            decode_unicode(
+                UnicodeCMap::Ucs2,
+                &[0x00, 0x41, 0x4E, 0x2D, 0x00, 0x00, 0x4E]
+            ),
+            "A中"
+        );
+        // High surrogate is not a UCS-2 scalar.
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Ucs2, &[0xD8, 0x42, 0xDF, 0xB7]),
+            ""
+        );
+    }
+
+    #[test]
+    fn utf16be_decodes_bmp_and_surrogate_pairs() {
+        // 你好 + 𠮷 (U+20BB7 as D842 DFB7)
+        assert_eq!(
+            decode_unicode(
+                UnicodeCMap::Utf16,
+                &[0x4F, 0x60, 0x59, 0x7D, 0xD8, 0x42, 0xDF, 0xB7]
+            ),
+            "你好𠮷"
+        );
+        // Unpaired high surrogate, then 'A'.
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Utf16, &[0xD8, 0x42, 0x00, 0x41]),
+            "A"
+        );
+        // Unpaired low surrogate is skipped.
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Utf16, &[0xDC, 0x00, 0x00, 0x42]),
+            "B"
+        );
+        // Truncated surrogate pair at end of string.
+        assert_eq!(decode_unicode(UnicodeCMap::Utf16, &[0xD8, 0x42, 0xDF]), "");
+        // Truncated BMP unit.
+        assert_eq!(decode_unicode(UnicodeCMap::Utf16, &[0x00]), "");
+    }
+
+    #[test]
+    fn utf32be_decodes_supplementary_scalars() {
+        assert_eq!(
+            decode_unicode(
+                UnicodeCMap::Utf32,
+                &[0x00, 0x00, 0x4E, 0x2D, 0x00, 0x02, 0x0B, 0xB7]
+            ),
+            "中𠮷"
+        );
+        // Not a scalar, then truncated tail.
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Utf32, &[0x00, 0x11, 0x00, 0x00, 0x00, 0x00]),
+            ""
+        );
+    }
+
+    #[test]
+    fn utf8_decodes_multibyte_and_skips_invalid_leads() {
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Utf8, "A中𠮷".as_bytes()),
+            "A中𠮷"
+        );
+        // Lone continuation, overlong-looking lead 0xC0, truncated 3-byte seq.
+        assert_eq!(
+            decode_unicode(UnicodeCMap::Utf8, &[0x80, 0xC0, b'A', 0xE4, 0xB8]),
+            "A"
+        );
+        // Invalid continuation after a 2-byte lead: skip the lead, keep 'A'.
+        assert_eq!(decode_unicode(UnicodeCMap::Utf8, &[0xC2, b'A']), "A");
+        // C0 control skipped.
+        assert_eq!(decode_unicode(UnicodeCMap::Utf8, &[0x00, b'Z']), "Z");
+    }
+
+    #[test]
+    fn walk_unicode_cmap_counts_every_code_including_skipped() {
+        let mut n = 0;
+        walk_unicode_cmap(UnicodeCMap::Utf16, &[0x00, 0x41, 0xD8, 0x42], |_, _| {
+            n += 1;
+        });
+        assert_eq!(n, 2);
     }
 }

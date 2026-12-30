@@ -53,6 +53,128 @@ fn converts_the_bundled_reference_pdf() {
     assert!(out.page_count > 0);
 }
 
+fn fixture_markdown(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default())
+        .unwrap_or_else(|e| panic!("convert {name}: {e}"))
+        .markdown
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Locks fixture Markdown so tokenizer and layout optimizations stay
+/// behavior-preserving.
+#[test]
+fn fixture_markdown_output_is_stable() {
+    assert_eq!(
+        fixture_markdown("tagged-structure.pdf"),
+        "\
+# Tagged Structure Fixture
+
+This tagged PDF checks heading roles, lists, and a simple table.
+
+## Overview
+
+The converter should keep section order and recover the list items below.
+
+- Collect page dictionaries from the catalog.
+- Decode content streams and font CMaps.
+- Emit Markdown headings, lists, and tables.
+
+## Procedure
+
+1. Open the document catalog.
+2. Walk the page tree in order.
+3. Write the reconstructed Markdown.
+
+### Limits
+
+Nested list indentation is recorded separately from this fixture.
+
+## Results
+
+| Stage | Owner | Status |
+| --- | --- | --- |
+| Parse | Reader | Ready |
+| Layout | Heuristics | Ready |
+| Emit | Writer | Ready |
+"
+    );
+    assert_eq!(
+        fixture_markdown("cjk-tounicode.pdf"),
+        "\
+## 多语言字体样例
+
+CJK ToUnicode Fixture 本文使用 Type 0 字体与 ToUnicode 映射，确保中文可以还原为 Unicode。
+
+**要点**
+
+- 提取汉字：你好世界
+
+- 保留混排：PDF 与 Markdown
+
+- 识别标点：句号、逗号。
+
+English sentence after the Chinese list: the quick brown fox.
+"
+    );
+    assert_eq!(
+        fixture_markdown("nested-lists.pdf"),
+        "\
+# Nested Lists Fixture
+
+A short note before the lists so the first heading is not the only block.
+
+- Parse the file header
+  - Check the PDF magic bytes
+  - Locate the startxref offset
+    - Fall back to a full-file object scan
+- Walk the page tree
+  - Load fonts once per document
+  - Interpret each content stream
+- Write Markdown
+
+1. Collect spans
+   1. Measure glyph widths
+   2. Group spans into lines
+2. Reconstruct layout
+
+Closing sentence after the nested lists.
+"
+    );
+    assert_eq!(
+        fixture_markdown("table-footnotes.pdf"),
+        "\
+### Table and Footnotes Fixture
+
+Body text cites a measurement.<sup>1</sup> A second sentence carries another note.<sup>2</sup>
+
+| Metric | Count | Share |
+| --- | --- | --- |
+| Inflate | 12 | 21% |
+| Extract | 28 | 48% |
+| Format | 18 | 31% |
+
+Table 1: Stage timings for the fixture document. Closing paragraph after the table and footnotes.
+
+1The first footnote explains the measurement source. 2The second footnote records the rounding rule.
+"
+    );
+    let sample = fixture_markdown("sample.pdf");
+    assert_eq!(sample.len(), 64264);
+    assert_eq!(fnv1a64(sample.as_bytes()), 0x83fc746b9b427f8);
+}
+
 #[test]
 fn converts_a_page_selection_and_keeps_original_empty_pages() {
     let bytes = text_then_blank_pdf();
@@ -79,6 +201,104 @@ fn converts_a_page_selection_and_keeps_original_empty_pages() {
         Err(e) => e,
     };
     assert!(err.to_string().contains("out of range"), "{err}");
+}
+
+#[test]
+fn sample_pdf_emits_uri_annotation_links() {
+    let bytes = std::fs::read(reference_pdf()).expect("read fixture");
+    let out =
+        pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default()).expect("convert");
+    let md = &out.markdown;
+    assert!(
+        md.contains("](https://arxiv.org/abs/2605.08070v1)"),
+        "arXiv stamp URI missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://ai.meta.com/blog/meta-llama-3-1/)"),
+        "bibliography URL missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://arxiv.org/abs/arXiv:2503.05980)"),
+        "linked reference title missing:\n{md}"
+    );
+    let link_count = md.matches("](http").count();
+    assert!(
+        link_count >= 20,
+        "expected sample.pdf URI links in Markdown, found {link_count}:\n{md}"
+    );
+    // Internal GoTo citations stay plain text.
+    assert!(!md.contains("cite."), "{md}");
+}
+
+fn linked_text_pdf(uri: &str) -> Vec<u8> {
+    let content = "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Click here) Tj ET";
+    let body = format!(
+        "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 300 200]/Contents 4 0 R/Annots[6 0 R]>> endobj
+4 0 obj <</Length {}>>
+stream
+{content}
+endstream
+endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 140 114]/A<</S/URI/URI({uri})>>>> endobj
+",
+        content.len()
+    );
+    let mut pdf = body.into_bytes();
+    // Classic xref is enough for these one-page fixtures.
+    let mut offsets = Vec::new();
+    for n in 1..=6 {
+        let needle = format!("{n} 0 obj");
+        let off = pdf
+            .windows(needle.len())
+            .position(|w| w == needle.as_bytes())
+            .expect("object");
+        offsets.push(off);
+    }
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer <</Size 7/Root 1 0 R>>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn uri_scheme_allowlist_and_destination_escaping() {
+    let convert = |uri: &str| {
+        pdfmd::convert_pdf_to_markdown(&linked_text_pdf(uri), &pdfmd::ConvertOptions::default())
+            .expect("convert")
+            .markdown
+    };
+
+    for uri in [
+        "javascript:alert(1)",
+        "  JaVaScRiPt:alert(1)",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+        "example.com/relative",
+    ] {
+        let md = convert(uri);
+        assert!(md.contains("Click here"), "{uri}: {md}");
+        assert!(!md.contains("]("), "{uri}: {md}");
+        assert!(
+            !md.to_ascii_lowercase().contains("javascript:"),
+            "{uri}: {md}"
+        );
+    }
+
+    let md = convert("https://example.com/a\\) b");
+    assert!(
+        md.contains("[Click here](<https://example.com/a) b>)"),
+        "{md}"
+    );
 }
 
 #[test]

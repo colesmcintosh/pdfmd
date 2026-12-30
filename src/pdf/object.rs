@@ -56,7 +56,6 @@ impl Object {
             _ => None,
         }
     }
-    #[allow(dead_code)]
     pub fn as_real(&self) -> Option<f32> {
         match self {
             Object::Real(r) => Some(*r),

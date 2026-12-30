@@ -23,6 +23,7 @@ exclude = [
     ".github/**",
     "tests/**",
     "tmp/**",
+    "fuzz/**",
     "AGENTS.md",
     "CLAUDE.md",
     ".gitignore",
@@ -30,6 +31,9 @@ exclude = [
 
 [features]
 dev-harness = []
+# Exposes parser entry points for the cargo-fuzz crate. Off by default so
+# the published API stays `convert_pdf_to_markdown` and friends.
+fuzzing = []
 
 # `cdylib` alongside `rlib` so `src/ffi.rs` ships a C ABI for the Python
 # package in `python/`; the rlib is what `cargo test` and Rust callers use.

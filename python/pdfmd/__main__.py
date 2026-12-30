@@ -89,7 +89,10 @@ def _read(source: str, stdin: BinaryIO) -> bytes:
     if source.startswith(("http://", "https://")):
         # The scheme is checked above, so this can't reach file:// or friends.
         with urllib.request.urlopen(source) as response:
-            return response.read()
+            payload: object = response.read()
+        if not isinstance(payload, bytes):
+            raise OSError(f"URL {source} did not return bytes")
+        return payload
     return Path(source).read_bytes()
 
 

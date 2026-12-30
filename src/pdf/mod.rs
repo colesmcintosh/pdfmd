@@ -34,14 +34,36 @@ use xref::{find_startxref, read_xref_chain, XrefEntry};
 
 // ---- Errors ----------------------------------------------------------------
 
+/// Failure while reading a PDF or applying [`crate::ConvertOptions`].
+///
+/// Re-exported as [`crate::Error`]. Encrypted files and `LZWDecode` streams
+/// are unsupported and reported here rather than partially decoded.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions, PdfError};
+///
+/// let err = convert_pdf_to_markdown(b"not a pdf", &ConvertOptions::default())
+///     .err()
+///     .expect("non-PDF input");
+/// assert!(matches!(err, PdfError::NotPdf));
+/// ```
 #[derive(Debug)]
 pub enum PdfError {
+    /// The input does not contain a `%PDF-` header.
     NotPdf,
+    /// The cross-reference table, xref stream, or trailer could not be read,
+    /// and a full-file object scan found no pages.
     BadXref(String),
+    /// An indirect object or its stream is truncated or malformed.
     BadObject(String),
+    /// A stream filter is unknown or unsupported (`LZWDecode` is rejected).
     BadFilter(String),
+    /// A `FlateDecode` stream could not be inflated.
     Deflate(String),
+    /// The document is encrypted. Encryption is out of scope.
     Encrypted,
+    /// [`crate::ConvertOptions::pages`] is empty, malformed, or names a page
+    /// outside the document.
     InvalidPages(String),
 }
 
