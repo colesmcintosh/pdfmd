@@ -252,13 +252,17 @@ fn format_column_text(
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if let Some((n, table)) = tables::table_at(&lines, i) {
-            out.push(table);
-            i += n;
-            continue;
+        let start_plain = plain_line(&lines[i]);
+        // Nested bullets line up like a 2-column table (marker | text, then
+        // indented children). List reconstruction owns those blocks.
+        if !is_list_starter(&start_plain) {
+            if let Some((n, table)) = tables::table_at(&lines, i) {
+                out.push(table);
+                i += n;
+                continue;
+            }
         }
         let start = i;
-        let start_plain = plain_line(&lines[start]);
         let start_list = is_list_starter(&start_plain);
         i += 1;
         while i < lines.len() {
@@ -294,7 +298,7 @@ fn format_column_text(
             if opens_with_hash(&lines[i - 1]) || opens_with_hash(&lines[i]) {
                 break;
             }
-            if tables::table_at(&lines, i).is_some() {
+            if !is_list_starter(&cur_plain) && tables::table_at(&lines, i).is_some() {
                 break;
             }
             i += 1;
@@ -1631,6 +1635,14 @@ mod tests {
         format_pages(&[page], &HashMap::new()).remove(0)
     }
 
+    /// Marker and item text as separate spans, with a hanging-indent gap
+    /// wide enough that borderless-table detection would otherwise split them.
+    fn hung(marker: &str, mx: f32, text: &str, tx: f32, y: f32) -> [Span; 2] {
+        let mut item = sp(text, tx, y, 10.0);
+        item.space_before = true;
+        [sp(marker, mx, y, 10.0), item]
+    }
+
     fn styled(mut span: Span, bold: bool, italic: bool) -> Span {
         span.bold = bold;
         span.italic = italic;
@@ -2164,6 +2176,64 @@ mod tests {
             sp("\u{2022} Parent two", 20.0, 658.0, 10.0),
         ]);
         assert_eq!(md, "- Parent one\n  - Nested A\n  - Nested B\n- Parent two");
+    }
+
+    #[test]
+    fn hung_nested_bullets_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("\u{2022}", 20.0, "Parent one", 48.0, 700.0));
+        spans.extend(hung("\u{2022}", 48.0, "Nested A", 76.0, 686.0));
+        spans.extend(hung("\u{2022}", 48.0, "Nested B", 76.0, 672.0));
+        spans.extend(hung("\u{2022}", 20.0, "Parent two", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(md, "- Parent one\n  - Nested A\n  - Nested B\n- Parent two");
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn hung_three_level_bullets_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("\u{2022}", 20.0, "Level one", 48.0, 700.0));
+        spans.extend(hung("\u{25E6}", 48.0, "Level two", 76.0, 686.0));
+        spans.extend(hung("-", 76.0, "Level three", 104.0, 672.0));
+        spans.extend(hung("\u{2022}", 20.0, "Level one again", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(
+            md,
+            "- Level one\n  - Level two\n    - Level three\n- Level one again"
+        );
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn hung_mixed_bullets_and_numbers_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("1.", 20.0, "Ordered parent", 48.0, 700.0));
+        spans.extend(hung("\u{2022}", 48.0, "Bullet child", 76.0, 686.0));
+        spans.extend(hung("1.", 76.0, "Ordered grandchild", 104.0, 672.0));
+        spans.extend(hung("2.", 20.0, "Ordered sibling", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(
+            md,
+            "1. Ordered parent\n   - Bullet child\n     1. Ordered grandchild\n2. Ordered sibling"
+        );
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn two_column_borderless_table_stays_a_table() {
+        let md = page_of(vec![
+            sp("Model", 20.0, 700.0, 10.0),
+            sp("Score", 120.0, 700.0, 10.0),
+            sp("Base", 20.0, 686.0, 10.0),
+            sp("27.3", 120.0, 686.0, 10.0),
+            sp("Big", 20.0, 672.0, 10.0),
+            sp("28.4", 120.0, 672.0, 10.0),
+        ]);
+        assert!(md.contains("| Model | Score |"), "{md}");
+        assert!(md.contains("| Base | 27.3 |"), "{md}");
+        assert!(md.contains("| Big | 28.4 |"), "{md}");
+        assert!(!md.contains("\n- "), "{md}");
     }
 
     #[test]
