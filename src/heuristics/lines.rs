@@ -4,6 +4,23 @@
 //! heading, and at what level; is it a list item, and how does it render.
 //! Nothing in this module knows about spans, columns, or page geometry.
 
+/// `Figure 1:`, `Table 2.`, `Fig. 3.` — used to keep captions out of tables
+/// and to hold a wrapped caption together across a column gutter.
+pub(super) fn is_caption_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("Table ")
+        .or_else(|| trimmed.strip_prefix("TABLE "))
+        .or_else(|| trimmed.strip_prefix("Figure "))
+        .or_else(|| trimmed.strip_prefix("FIGURE "))
+        .or_else(|| trimmed.strip_prefix("Fig. "));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && matches!(rest.as_bytes().get(digits), Some(b':' | b'.'))
+}
+
 pub(super) fn named_section(line: &str) -> Option<usize> {
     // Title-case only — all-caps names still go through `is_all_caps_heading`.
     match line.trim() {
@@ -235,5 +252,16 @@ mod tests {
     #[test]
     fn format_list_item_returns_input_for_non_matching_lines() {
         assert_eq!(format_list_item("nope"), "nope");
+    }
+
+    #[test]
+    fn caption_prefixes_require_a_number_and_separator() {
+        assert!(is_caption_line("Table 7: NER results"));
+        assert!(is_caption_line("Figure 1: Overview"));
+        assert!(is_caption_line("Fig. 2. Pipeline"));
+        assert!(is_caption_line("FIGURE 3. Heatmap"));
+        assert!(!is_caption_line("Table manners"));
+        assert!(!is_caption_line("Figure skating results"));
+        assert!(!is_caption_line("choose the final answer."));
     }
 }
