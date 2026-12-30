@@ -418,6 +418,7 @@ struct PdfBuilder {
     extra_xobj_res: Vec<(String, u32)>,
     struct_entries: Vec<(usize, u32, String)>, // (page_idx, mcid, role_name)
     nested_lists: Vec<NestedListSpec>,
+    role_map: Vec<(String, String)>,
     next_id: u32,
 }
 
@@ -442,6 +443,7 @@ impl PdfBuilder {
             extra_xobj_res: Vec::new(),
             struct_entries: Vec::new(),
             nested_lists: Vec::new(),
+            role_map: Vec::new(),
             next_id: 20,
         }
     }
@@ -460,6 +462,10 @@ impl PdfBuilder {
 
     fn add_struct_role(&mut self, page_idx: usize, mcid: u32, role: &str) {
         self.struct_entries.push((page_idx, mcid, role.to_string()));
+    }
+
+    fn add_role_map(&mut self, from: &str, to: &str) {
+        self.role_map.push((from.to_string(), to.to_string()));
     }
 
     fn add_nested_list(&mut self, page_idx: usize, items: Vec<NestedLi>) {
@@ -563,7 +569,15 @@ impl PdfBuilder {
                 let list_id = emit_nested_list(&mut objs, &mut self.next_id, pg_id, &spec.items);
                 let _ = write!(elem_refs, "{list_id} 0 R ");
             }
-            let root = format!("<</Type/StructTreeRoot/K[{elem_refs}]>>");
+            let mut role_map = String::new();
+            if !self.role_map.is_empty() {
+                role_map.push_str("/RoleMap<<");
+                for (from, to) in std::mem::take(&mut self.role_map) {
+                    let _ = write!(role_map, "/{from} /{to} ");
+                }
+                role_map.push_str(">>");
+            }
+            let root = format!("<</Type/StructTreeRoot{role_map}/K[{elem_refs}]>>");
             objs.push((root_id, root.into_bytes()));
             format!("/StructTreeRoot {root_id} 0 R")
         };
@@ -2000,6 +2014,198 @@ fn tagged_pdf_struct_tree_headings_override_visual_size() {
         ],
         "{md}"
     );
+}
+
+#[test]
+fn tagged_pdf_visual_sizes_disagree_with_heading_roles() {
+    let mut doc = PdfBuilder::new();
+    let mut page = PageStream::new();
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        740.0,
+        "Opening body paragraph before the tagged headings, with enough text to keep the median at body size.",
+    );
+    page.tagged_text(
+        "H1",
+        0,
+        Font::Regular,
+        11.0,
+        (72.0, 710.0),
+        "Small Tagged Title",
+    );
+    page.tagged_text(
+        "H3",
+        1,
+        Font::Bold,
+        22.0,
+        (72.0, 675.0),
+        "Large Tagged Subsection",
+    );
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        640.0,
+        "Closing body sentence keeps the visual median on the body size rather than the display lines.",
+    );
+    page.text(Font::Bold, 22.0, 72.0, 605.0, "Visual Display Title");
+    let p0 = doc.add_page(page);
+    doc.add_struct_role(p0, 0, "H1");
+    doc.add_struct_role(p0, 1, "H3");
+    let md = convert(&doc.finish());
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![
+            (
+                1,
+                "Opening body paragraph before the tagged headings, with enough text to keep the median at body size.".to_string()
+            ),
+            (1, "Small Tagged Title".to_string()),
+            (3, "Large Tagged Subsection".to_string()),
+            (1, "Visual Display Title".to_string()),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+fn tagged_pdf_rolemap_custom_tags_become_headings() {
+    let mut doc = PdfBuilder::new();
+    let mut page = PageStream::new();
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        740.0,
+        "Opening body paragraph before the custom tags.",
+    );
+    page.tagged_text(
+        "Chapter",
+        0,
+        Font::Regular,
+        11.0,
+        (72.0, 710.0),
+        "RoleMap Chapter Title",
+    );
+    page.tagged_text(
+        "SectHead",
+        1,
+        Font::Regular,
+        11.0,
+        (72.0, 685.0),
+        "RoleMap Section Title",
+    );
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        660.0,
+        "Closing body sentence at the same font size.",
+    );
+    let p0 = doc.add_page(page);
+    doc.add_struct_role(p0, 0, "Chapter");
+    doc.add_struct_role(p0, 1, "SectHead");
+    doc.add_role_map("Chapter", "H1");
+    doc.add_role_map("SectHead", "H2");
+    let md = convert(&doc.finish());
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![
+            (
+                1,
+                "Opening body paragraph before the custom tags.".to_string()
+            ),
+            (1, "RoleMap Chapter Title".to_string()),
+            (2, "RoleMap Section Title".to_string()),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+fn tagged_pdf_heading_space_names_become_headings() {
+    let mut doc = PdfBuilder::new();
+    let mut page = PageStream::new();
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        740.0,
+        "Opening body paragraph before producer heading names.",
+    );
+    page.tagged_text(
+        "P",
+        0,
+        Font::Regular,
+        11.0,
+        (72.0, 710.0),
+        "LibreOffice Heading One",
+    );
+    page.tagged_text(
+        "P",
+        1,
+        Font::Regular,
+        11.0,
+        (72.0, 685.0),
+        "LibreOffice Heading Two",
+    );
+    page.text(
+        Font::Regular,
+        11.0,
+        72.0,
+        660.0,
+        "Closing body sentence at the same font size.",
+    );
+    let p0 = doc.add_page(page);
+    doc.add_struct_role(p0, 0, "Heading#201");
+    doc.add_struct_role(p0, 1, "Heading#202");
+    doc.add_role_map("Heading#201", "P");
+    doc.add_role_map("Heading#202", "P");
+    let md = convert(&doc.finish());
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![
+            (
+                1,
+                "Opening body paragraph before producer heading names.".to_string()
+            ),
+            (1, "LibreOffice Heading One".to_string()),
+            (2, "LibreOffice Heading Two".to_string()),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+fn untagged_same_size_lines_are_not_forced_into_heading_roles() {
+    let pdf = single_page(|p| {
+        p.text(
+            Font::Regular,
+            11.0,
+            72.0,
+            740.0,
+            "Opening body paragraph before same-size lines.",
+        );
+        p.text(Font::Regular, 11.0, 72.0, 710.0, "Same size line one.");
+        p.text(Font::Regular, 11.0, 72.0, 685.0, "Same size line two.");
+    });
+    let md = convert(&pdf);
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![(
+            1,
+            "Opening body paragraph before same-size lines.".to_string()
+        )],
+        "{md}"
+    );
+    assert!(md.contains("Same size line one."), "{md}");
+    assert!(md.contains("Same size line two."), "{md}");
 }
 
 #[test]

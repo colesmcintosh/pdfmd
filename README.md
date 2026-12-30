@@ -132,7 +132,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 
 - **Columns & bands:** reads multi-column pages left-to-right, top-to-bottom, keeping full-width titles, captions, and tables whole in place while separating side-by-side column tables.
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
-- **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
+- **Headings:** recovers hierarchy from tagged-PDF roles (`/H`, `/H1`–`/H6`, producer names such as `/Heading 1`, and `/RoleMap` aliases), font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`). Untagged PDFs still use the visual heuristics alone.
 - **Text & margins:** reconstructs nested bullet and ordered lists from starter indent (and tagged-PDF `/L` `/LI` roles when present), including wrapped multi-line items and mixed list types, plus bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
 - **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
 - **Links:** `/Link` annotations with a `/URI` action become `[text](uri)` when painted text falls inside the annotation `/Rect`. Only `http`, `https`, and `mailto` destinations are emitted; other schemes stay plain text. Wrapped multi-line runs of the same URI merge into one link. Internal `/GoTo` and `/Dest` links are omitted: Markdown has no PDF named-destination target.
@@ -181,7 +181,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-690 Rust tests (568 library unit + 26 CLI + 35 integration + 56 end-to-end quality + 5 scorer unit tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Four additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+708 Rust tests (578 library unit + 26 CLI + 35 integration + 64 end-to-end quality + 5 scorer unit tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
