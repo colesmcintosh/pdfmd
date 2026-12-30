@@ -40,10 +40,10 @@ mod pages;
 mod pdf;
 mod util;
 
+/// Parser entry points used by the cargo-fuzz crate.
 #[cfg(feature = "fuzzing")]
 pub use extract::fuzz_api;
 
-use pdf::PdfError;
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
 pub use pdf::PdfError;
