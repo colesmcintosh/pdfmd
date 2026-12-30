@@ -173,6 +173,10 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           python -c "import pdfmd; print(pdfmd.__version__, pdfmd.library_path())"
+      - name: the installed package ships py.typed
+        run: |
+          cd "$RUNNER_TEMP"
+          python -c "from pathlib import Path; import pdfmd; marker = Path(pdfmd.__file__).resolve().parent / 'py.typed'; assert marker.is_file(), marker"
       - name: the installed console script converts a PDF
         run: |
           pdfmd tests/fixtures/sample.pdf -o "$RUNNER_TEMP/out.md"
