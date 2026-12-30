@@ -20,6 +20,7 @@ use super::font::{Advance, PdfFont};
 #[cfg(test)]
 use super::image::PageImages;
 use super::layout::{font_style, PageLayout, PathRect, Span, SpanKind};
+use super::orient::{orient_page_layout, PageGeom, SpanGeom};
 use super::parser::{Parser, Token};
 use super::FormXObject;
 
@@ -65,6 +66,7 @@ const MAX_PATH_RECTS: usize = 256;
 struct PageExtractCfg {
     limits: FormExecutionLimits,
     keep_text: bool,
+    geom: PageGeom,
 }
 
 /// Operand stack for a single content-stream operator. PDF operators take at
@@ -154,6 +156,8 @@ struct PageBuilder {
     last_ws: bool,
     last_alnum: bool,
     emitted: usize,
+    /// Parallel to `layout.spans`: writing direction and baseline length.
+    span_geom: Vec<SpanGeom>,
 }
 
 impl PageBuilder {
@@ -165,6 +169,8 @@ impl PageBuilder {
     fn create(content_len: usize, keep_text: bool) -> Self {
         let mut layout = PageLayout::default();
         layout.spans.reserve(content_len / 32);
+        let mut span_geom = Vec::new();
+        span_geom.reserve(content_len / 32);
         Self {
             out: if keep_text {
                 String::with_capacity(content_len)
@@ -186,6 +192,7 @@ impl PageBuilder {
             last_ws: true,
             last_alnum: false,
             emitted: 0,
+            span_geom,
         }
     }
 
@@ -224,6 +231,11 @@ impl PageBuilder {
     }
 }
 
+pub(super) struct PageLayoutOpts {
+    pub(super) keep_text: bool,
+    pub(super) geom: PageGeom,
+}
+
 pub(super) fn extract_page_layout<'fonts>(
     content_bytes: &[u8],
     fonts: &PageFonts<'fonts>,
@@ -231,7 +243,7 @@ pub(super) fn extract_page_layout<'fonts>(
     forms: &HashMap<ObjectId, FormXObject>,
     form_fonts: &HashMap<ObjectId, PageFonts<'fonts>>,
     image_filenames: &ImageFilenames<'_>,
-    keep_text: bool,
+    opts: PageLayoutOpts,
 ) -> PageLayout {
     extract_page_with_form_limits(
         content_bytes,
@@ -242,7 +254,8 @@ pub(super) fn extract_page_layout<'fonts>(
         image_filenames,
         PageExtractCfg {
             limits: FORM_EXECUTION_LIMITS,
-            keep_text,
+            keep_text: opts.keep_text,
+            geom: opts.geom,
         },
     )
 }
@@ -268,6 +281,7 @@ fn extract_page_text_with_forms<'fonts>(
         PageExtractCfg {
             limits,
             keep_text: true,
+            geom: PageGeom::upright(),
         },
     )
     .text
@@ -303,11 +317,13 @@ fn extract_page_with_form_limits<'fonts>(
         out,
         mut layout,
         keep_text,
+        mut span_geom,
         ..
     } = page;
     if keep_text {
         layout.text = out;
     }
+    orient_page_layout(&mut layout, &mut span_geom, cfg.geom);
     layout
 }
 
@@ -439,6 +455,7 @@ struct TextState<'a> {
     /// (an underlined word, a font change) is still measured. Estimated
     /// pens only locate spans, never word gaps.
     pen_end_x: Option<f32>,
+    pen_end_y: Option<f32>,
     last_y: Option<f32>,
     last_x: Option<f32>,
     pending_space: bool,
@@ -576,8 +593,10 @@ fn dispatch<'fonts>(
                     .map(|previous| text_direction_changed(previous, m))
                     .unwrap_or(false);
                 let pen_x = state.pen_end_x;
-                state.set_line_matrix(m);
+                // Measure the jump in the previous writing direction so a
+                // turn onto a rotated run is a word break, not a new line.
                 position_changed(state, m.e, m.f, pen_x, form_execution.output_floor(), page);
+                state.set_line_matrix(m);
                 if direction_changed {
                     state.pending_space = true;
                 }
@@ -636,6 +655,7 @@ fn dispatch<'fonts>(
                         state.advance_pen(-*v / 1000.0 * size);
                         if state.pen_end_x.is_some() {
                             state.pen_end_x = state.text_matrix.map(|m| m.e);
+                            state.pen_end_y = state.text_matrix.map(|m| m.f);
                         }
                     }
                 }
@@ -789,6 +809,7 @@ fn emit_image_marker(
         mcid: page.mcid,
         space_before: false,
     });
+    page.span_geom.push(SpanGeom::horizontal(1.0));
     true
 }
 
@@ -860,6 +881,10 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
         .text_matrix
         .filter(|_| measured.is_some())
         .map(|m| m.e);
+    state.pen_end_y = state
+        .text_matrix
+        .filter(|_| measured.is_some())
+        .map(|m| m.f);
 
     if page.actual_text_depth > 0 {
         if page.actual_origin.is_none() {
@@ -923,28 +948,27 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
     let hx = state.hscale();
     let vx = state.vscale();
     let font_size = (state.font_size.abs() * vx).max(0.1);
-    let (x, y, extra_w) = match (pen, state.text_matrix) {
+    let (x, y, extra_w, geom) = match (pen, state.text_matrix) {
         (Some(start), Some(end)) => {
             // Rise affects painted glyphs, never the pen or line matrix.
             let dx = start.c * state.rise;
             let dy = start.d * state.rise;
             let (x0, y0) = page.apply(start.e + dx, start.f + dy);
-            let (x1, _) = page.apply(end.e + dx, end.f + dy);
-            (x0, y0, (x1 - x0).max(0.0))
+            let (x1, y1) = page.apply(end.e + dx, end.f + dy);
+            let (ux, uy) = writing_dir(page, start);
+            let advance = (x1 - x0).hypot(y1 - y0);
+            (x0, y0, (x1 - x0).max(0.0), SpanGeom { ux, uy, advance })
         }
         _ => {
             let raw_x = state.last_x.unwrap_or(0.0);
             let raw_y = state.last_y.unwrap_or(0.0);
             let (x, y) = page.apply(raw_x, raw_y);
-            (
-                x,
-                y,
-                page.scratch.len() as f32 * font_size * 0.5 * hx.max(0.1),
-            )
+            let extra_w = page.scratch.len() as f32 * font_size * 0.5 * hx.max(0.1);
+            (x, y, extra_w, SpanGeom::horizontal(extra_w))
         }
     };
     let space = added_space || form_space;
-    if merge_span(page, x, y, font_size, extra_w, space, state) {
+    if merge_span(page, x, y, font_size, space, state, geom) {
         return;
     }
     page.layout.spans.push(Span {
@@ -961,6 +985,7 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
         mcid: page.mcid,
         space_before: space,
     });
+    page.span_geom.push(geom);
 }
 
 fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &str) {
@@ -1008,7 +1033,19 @@ fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &st
         (x, y, state.font_size.abs().max(0.1))
     });
     let extra_w = text.len() as f32 * font_size * 0.5;
-    if merge_span(page, x, y, font_size, extra_w, added_space, state) {
+    let geom = state
+        .text_matrix
+        .or(state.line_matrix)
+        .map(|m| {
+            let (ux, uy) = writing_dir(page, m);
+            SpanGeom {
+                ux,
+                uy,
+                advance: extra_w,
+            }
+        })
+        .unwrap_or_else(|| SpanGeom::horizontal(extra_w));
+    if merge_span(page, x, y, font_size, added_space, state, geom) {
         return;
     }
     page.layout.spans.push(Span {
@@ -1025,6 +1062,20 @@ fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &st
         mcid: page.mcid,
         space_before: added_space,
     });
+    page.span_geom.push(geom);
+}
+
+fn writing_dir(page: &PageBuilder, tm: Matrix) -> (f32, f32) {
+    let (x0, y0) = page.apply(tm.e, tm.f);
+    let (x1, y1) = page.apply(tm.e + tm.a, tm.f + tm.b);
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len = dx.hypot(dy);
+    if len <= f32::EPSILON {
+        (1.0, 0.0)
+    } else {
+        (dx / len, dy / len)
+    }
 }
 
 fn merge_span(
@@ -1032,38 +1083,74 @@ fn merge_span(
     x: f32,
     y: f32,
     font_size: f32,
-    extra_w: f32,
     space: bool,
     state: &TextState<'_>,
+    geom: SpanGeom,
 ) -> bool {
+    let extra_w = if geom.ux > 0.94 && geom.uy.abs() < 0.35 {
+        geom.advance
+    } else {
+        0.0
+    };
     let mcid = page.mcid;
-    let Some(last) = page.layout.spans.last_mut() else {
+    let last_geom = page.span_geom.last().copied();
+    let Some(last) = page.layout.spans.last() else {
         return false;
+    };
+    let horizontal = geom.ux > 0.94 && geom.uy.abs() < 0.35;
+    let baseline_shift = if horizontal {
+        (last.y - y).abs()
+    } else {
+        let dx = x - last.x;
+        let dy = y - last.y;
+        (-geom.uy * dx + geom.ux * dy).abs()
     };
     if last.kind != SpanKind::Text
         || last.bold != state.bold
         || last.italic != state.italic
         || last.mono != state.mono
         || last.mcid != mcid
-        || (last.y - y).abs() > font_size * 0.35
+        || baseline_shift > font_size * 0.35
         // TeX subscript drop is ~0.15 em; rounding lands some runs just under
         // that, so split a size change once the baseline has clearly moved.
         || (last.font_size.min(font_size) <= 0.85 * last.font_size.max(font_size)
-            && (last.y - y).abs() >= 0.10 * last.font_size.max(font_size))
+            && baseline_shift >= 0.10 * last.font_size.max(font_size))
     {
         return false;
     }
     // Same paint origin, or a continuation on this line. Loose justified
     // word gaps reach ~0.5 em; tight table gutters run from ~0.7 em.
-    let close = (x - last.x).abs() < 1.0 || x <= last.x + last.width + font_size * 0.6;
+    let close = if horizontal {
+        (x - last.x).abs() < 1.0 || x <= last.x + last.width + font_size * 0.6
+    } else {
+        let along = geom.ux * (x - last.x) + geom.uy * (y - last.y);
+        let prev = last_geom.map(|g| g.advance).unwrap_or(last.width);
+        along.abs() < 1.0 || along <= prev + font_size * 0.6
+    };
     if !close {
         return false;
     }
+    let last_x = last.x;
+    let last_y = last.y;
+    let last_width = last.width;
+    let Some(last) = page.layout.spans.last_mut() else {
+        return false;
+    };
     if space && !last.text.ends_with(' ') {
         last.text.push(' ');
     }
     last.text.push_str(&page.scratch);
-    last.width = (x + extra_w - last.x).max(last.width + extra_w);
+    if horizontal {
+        last.width = (x + extra_w - last_x).max(last_width + extra_w);
+    } else {
+        last.width = (x + extra_w - last_x).max(0.0);
+    }
+    if let Some(slot) = page.span_geom.last_mut() {
+        let along = geom.ux * (x - last_x) + geom.uy * (y - last_y);
+        slot.advance = (along + geom.advance).max(slot.advance + geom.advance);
+        slot.ux = geom.ux;
+        slot.uy = geom.uy;
+    }
     true
 }
 
@@ -1087,6 +1174,14 @@ fn position_changed(
     if !state.in_text_object {
         state.last_x = Some(new_x);
         state.last_y = Some(new_y);
+        return;
+    }
+    let axis = state
+        .line_matrix
+        .map(|m| writing_dir(page, m))
+        .unwrap_or((1.0, 0.0));
+    if axis.0 <= 0.94 || axis.1.abs() >= 0.35 {
+        position_changed_rotated(state, new_x, new_y, axis, output_floor, page);
         return;
     }
     let prev_y = state.last_y.unwrap_or(new_y);
@@ -1139,6 +1234,68 @@ fn position_changed(
         // A forward horizontal jump of more than ~20% of an em is too wide
         // to be intra-glyph kerning; treat it as a deferred word break.
         if dx > (font_size * horizontal_scale).max(1.0) * 0.2 {
+            state.pending_space = true;
+        }
+    }
+    state.last_x = Some(new_x);
+    state.last_y = Some(new_y);
+}
+
+/// Same line/word-break rules as [`position_changed`], measured along the
+/// writing direction so a 90° text matrix does not treat every glyph as a
+/// new line.
+fn position_changed_rotated(
+    state: &mut TextState<'_>,
+    new_x: f32,
+    new_y: f32,
+    axis: (f32, f32),
+    output_floor: usize,
+    page: &mut PageBuilder,
+) {
+    let (ux, uy) = axis;
+    let (nx, ny) = page.apply(new_x, new_y);
+    let (px, py) = page.apply(state.last_x.unwrap_or(new_x), state.last_y.unwrap_or(new_y));
+    let dx = nx - px;
+    let dy = ny - py;
+    let perp = (-uy * dx + ux * dy).abs();
+    let horizontal_scale = state.hscale();
+    let vertical_scale = state.vscale();
+    let font_size = state.font_size.abs();
+    let effective_font_size = (font_size * vertical_scale).max(1.0);
+    let line_threshold = effective_font_size * 0.4;
+    if perp > line_threshold {
+        let is_paragraph = match state.typical_line_height {
+            Some(typical) => perp > typical * 1.5,
+            None => perp > effective_font_size * 2.0,
+        };
+        if page.keep_text && !page.out.is_empty() {
+            ensure_trailing_breaks(
+                &mut page.out,
+                if is_paragraph { 2 } else { 1 },
+                output_floor,
+            );
+        }
+        if is_paragraph {
+            page.last_ws = true;
+        }
+        state.pending_space = false;
+        state.pending_form_word_boundary = false;
+        if !is_paragraph {
+            let new_ema = match state.typical_line_height {
+                Some(t) => t * 0.7 + perp * 0.3,
+                None => perp,
+            };
+            state.typical_line_height = Some(new_ema);
+        }
+    } else if let (Some(pen_x), Some(pen_y)) = (state.pen_end_x, state.pen_end_y) {
+        let (ex, ey) = page.apply(pen_x, pen_y);
+        let along = (nx - ex) * ux + (ny - ey) * uy;
+        if along > (font_size * horizontal_scale).max(1.0) * 0.15 {
+            state.pending_space = true;
+        }
+    } else {
+        let along = dx * ux + dy * uy;
+        if along > (font_size * horizontal_scale).max(1.0) * 0.2 {
             state.pending_space = true;
         }
     }
@@ -1841,7 +1998,10 @@ ET
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            true,
+            PageLayoutOpts {
+                keep_text: true,
+                geom: PageGeom::upright(),
+            },
         );
         assert_eq!(layout.text, "Hello");
         assert_eq!(layout.spans.len(), 1);
@@ -1862,7 +2022,10 @@ ET
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            true,
+            PageLayoutOpts {
+                keep_text: true,
+                geom: PageGeom::upright(),
+            },
         )
     }
 
@@ -1928,7 +2091,10 @@ ET
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            true,
+            PageLayoutOpts {
+                keep_text: true,
+                geom: PageGeom::upright(),
+            },
         );
         assert!(layout.rects.len() >= 2);
         assert_eq!(layout.spans[0].text, "X");
@@ -1948,7 +2114,10 @@ ET
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            true,
+            PageLayoutOpts {
+                keep_text: true,
+                geom: PageGeom::upright(),
+            },
         );
         assert_eq!(layout.spans[0].text, "Hi");
         assert_eq!(layout.spans[0].mcid, Some(3));
@@ -1987,7 +2156,10 @@ ET
             &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
-            true,
+            PageLayoutOpts {
+                keep_text: true,
+                geom: PageGeom::upright(),
+            },
         )
     }
 
