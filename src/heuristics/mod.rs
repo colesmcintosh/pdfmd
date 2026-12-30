@@ -17,8 +17,11 @@ use lines::{
 };
 
 mod columns;
+mod escape;
 mod lines;
 mod tables;
+
+use escape::{escape_inline, escape_paragraph};
 
 /// Format a single page of raw text into a Markdown fragment.
 #[cfg(test)]
@@ -152,7 +155,7 @@ fn format_page_layout(
         }
     }
     let notes: Vec<&str> = margin_notes.iter().map(|s| s.text.trim()).collect();
-    parts.push(escape_leading_hash(notes.join(" ")));
+    parts.push(escape_paragraph(escape_inline(&notes.join(" "))));
     join_blocks(parts)
 }
 
@@ -333,18 +336,22 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
             return format!(
                 "{} {}",
                 "#".repeat(level),
-                strip_heading_prefix(&first_plain)
+                escape_inline(&strip_heading_prefix(&first_plain))
             );
         }
-        return escape_leading_hash(style_line(&lines[0]));
+        return escape_paragraph(style_line(&lines[0]));
     }
     if (2..=3).contains(&lines.len()) {
         let joined = join_plain_lines(lines);
         if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, median) {
-            return format!("{} {}", "#".repeat(level), strip_heading_prefix(&joined));
+            return format!(
+                "{} {}",
+                "#".repeat(level),
+                escape_inline(&strip_heading_prefix(&joined))
+            );
         }
     }
-    escape_leading_hash(join_paragraph(lines))
+    escape_paragraph(join_paragraph(lines))
 }
 
 fn format_wrapped_list(lines: &[VLine<'_>], starts_item: fn(&str) -> bool) -> String {
@@ -360,7 +367,7 @@ fn format_wrapped_list(lines: &[VLine<'_>], starts_item: fn(&str) -> bool) -> St
         let formatted = if starts_item(&styled) {
             format_list_item(&styled)
         } else {
-            format_list_item(&join_plain_lines(chunk))
+            format_list_item(&escape_inline(&join_plain_lines(chunk)))
         };
         items.push(formatted);
         start = end;
@@ -413,16 +420,6 @@ fn wrapped_heading_level(
         return heading_level(joined);
     }
     None
-}
-
-/// Body text that happens to open with `#` (`# of calls`, a quoted
-/// Markdown prompt) must not render as a heading.
-fn escape_leading_hash(text: String) -> String {
-    if text.starts_with('#') {
-        format!("\\{text}")
-    } else {
-        text
-    }
 }
 
 /// Largest text size on a line; 0 for a line of images.
@@ -561,7 +558,8 @@ fn continue_emphasis(out: &mut String, wrap: &str) -> bool {
     let Some(before) = body.strip_suffix(wrap) else {
         return false;
     };
-    if before.is_empty() || before.ends_with('*') {
+    // A trailing `*` after `\` is a literal asterisk, not an emphasis closer.
+    if before.is_empty() || before.ends_with('*') || before.ends_with('\\') {
         return false;
     }
     let cut = before.len();
@@ -640,7 +638,11 @@ fn push_span(out: &mut String, s: &Span, styled: bool) {
         _ => "",
     };
     if wrap.is_empty() {
-        out.push_str(t);
+        if styled {
+            out.push_str(&escape_inline(t));
+        } else {
+            out.push_str(t);
+        }
         return;
     }
     // Markers hug the text: `** Bold**` does not render as bold.
@@ -652,7 +654,7 @@ fn push_span(out: &mut String, s: &Span, styled: bool) {
     if !reopened {
         out.push_str(wrap);
     }
-    out.push_str(core);
+    out.push_str(&escape_inline(core));
     out.push_str(wrap);
     out.push_str(trail);
 }
@@ -1364,6 +1366,113 @@ mod tests {
     fn body_text_opening_with_a_hash_is_escaped() {
         let md = page_of(vec![sp("# of calls in the pipeline", 20.0, 700.0, 10.0)]);
         assert_eq!(md, "\\# of calls in the pipeline");
+    }
+
+    #[test]
+    fn ordinary_text_does_not_become_markdown_syntax() {
+        // Before → after HTML, verified with cmark-gfm / pandoc GFM:
+        // `+ item` was <ul>; `\+ item` stays a paragraph.
+        assert_eq!(
+            page_of(vec![sp("+ plus list lookalike", 20.0, 700.0, 10.0)]),
+            "\\+ plus list lookalike"
+        );
+        // `> quote` was <blockquote>.
+        assert_eq!(
+            page_of(vec![sp("> quoted line", 20.0, 700.0, 10.0)]),
+            "\\> quoted line"
+        );
+        // `---` was <hr>.
+        assert_eq!(page_of(vec![sp("---", 20.0, 700.0, 10.0)]), "\\---");
+        // `*stars*` was <em>; flanking `*` is escaped. Spaced `*` is not.
+        assert_eq!(
+            page_of(vec![sp("See *literal stars* here.", 20.0, 700.0, 10.0)]),
+            "See \\*literal stars\\* here."
+        );
+        assert_eq!(
+            page_of(vec![sp("Area is 2 * 3 * 4 units.", 20.0, 700.0, 10.0)]),
+            "Area is 2 * 3 * 4 units."
+        );
+        // `[docs](url)` was a link; `[1]` citations stay bare.
+        assert_eq!(
+            page_of(vec![sp(
+                "See [docs](http://example.com) and [1].",
+                20.0,
+                700.0,
+                10.0
+            )]),
+            "See \\[docs](http\\://example.com) and [1]."
+        );
+        // `<tag>` / `<http://...>` were HTML / autolink; `a < b` stays.
+        assert_eq!(
+            page_of(vec![sp(
+                "Literal <tag> and <http://example.com>.",
+                20.0,
+                700.0,
+                10.0
+            )]),
+            "Literal \\<tag> and \\<http\\://example.com>."
+        );
+        assert_eq!(
+            page_of(vec![sp("Compare a < b and c > d.", 20.0, 700.0, 10.0)]),
+            "Compare a < b and c > d."
+        );
+        // `&amp;` decoded to `&`; `Tom & Jerry` stays.
+        assert_eq!(
+            page_of(vec![sp("Token &amp; stays.", 20.0, 700.0, 10.0)]),
+            "Token &amp;amp; stays."
+        );
+        assert_eq!(
+            page_of(vec![sp("Tom & Jerry were here.", 20.0, 700.0, 10.0)]),
+            "Tom & Jerry were here."
+        );
+        // Detected `-` / `*` / `1.` lists are still reconstructed.
+        assert_eq!(
+            page_of(vec![
+                sp("- apples", 20.0, 700.0, 10.0),
+                sp("- oranges", 20.0, 686.0, 10.0)
+            ]),
+            "- apples\n- oranges"
+        );
+        assert_eq!(
+            page_of(vec![sp("1. standalone item", 20.0, 700.0, 10.0)]),
+            "1. standalone item"
+        );
+    }
+
+    #[test]
+    fn heading_and_table_literal_markup_is_escaped() {
+        let md = page_of(vec![
+            sp("Title with *stars* inside", 20.0, 700.0, 18.0),
+            sp(
+                "Body paragraph after the heading stays body.",
+                20.0,
+                660.0,
+                10.0,
+            ),
+        ]);
+        assert!(md.contains("\\*stars\\*"), "{md}");
+        assert!(!md.contains("Title with *stars*"), "{md}");
+
+        let md = page_of(vec![
+            sp("Name", 20.0, 700.0, 12.0),
+            sp("Value", 200.0, 700.0, 12.0),
+            sp("*star*", 20.0, 686.0, 12.0),
+            sp("<tag>", 200.0, 686.0, 12.0),
+        ]);
+        assert!(md.contains("| \\*star\\* | \\<tag> |"), "{md}");
+        assert!(!md.contains("| *star* |"), "{md}");
+    }
+
+    #[test]
+    fn superscripts_still_emit_html_tags() {
+        let mut exp = sp("20", 70.0, 703.6, 8.0);
+        exp.space_before = false;
+        let md = page_of(vec![
+            sp("Value 10", 20.0, 700.0, 12.0),
+            exp,
+            sp("watts.", 82.0, 700.0, 12.0),
+        ]);
+        assert!(md.contains("10<sup>20</sup>"), "{md}");
     }
 
     #[test]
