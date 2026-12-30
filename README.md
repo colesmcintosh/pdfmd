@@ -88,7 +88,7 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
-The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer.
+The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer. The installed package ships `py.typed` and inline annotations for `convert`, `convert_file`, `convert_many`, `ConvertResult`, `Image`, and `PdfError`.
 
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
@@ -181,7 +181,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-748 Rust tests (609 library unit + 26 CLI + 37 integration + 65 end-to-end quality + 5 scorer unit + 6 workflow tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+748 Rust tests (609 library unit + 26 CLI + 37 integration + 65 end-to-end quality + 5 scorer unit + 6 workflow tests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
