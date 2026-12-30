@@ -14,8 +14,10 @@ pub enum Role {
     Tr,
     Th,
     Td,
-    List,
-    ListItem,
+    /// `/L` with 1-based nesting depth (outermost list is 1).
+    List(u8),
+    /// `/LI` with the 1-based depth of the enclosing `/L`.
+    ListItem(u8),
 }
 
 pub type RoleMap = HashMap<(usize, u32), Role>;
@@ -42,7 +44,7 @@ pub fn role_map(doc: &Document<'_>) -> RoleMap {
         out: &mut out,
         visited: &mut visited,
     };
-    walk_kid(&mut walk, root, None, None, 0);
+    walk_kid(&mut walk, root, None, None, 0, 0);
     out
 }
 
@@ -59,6 +61,7 @@ fn walk_kid(
     page: Option<usize>,
     role: Option<Role>,
     depth: u32,
+    list_depth: u8,
 ) {
     if depth > MAX_STRUCT_DEPTH || walk.visited.len() > MAX_STRUCT_NODES {
         return;
@@ -83,7 +86,7 @@ fn walk_kid(
         }
         Object::Array(items) => {
             for item in items {
-                walk_kid(walk, item, page, role, depth.saturating_add(1));
+                walk_kid(walk, item, page, role, depth.saturating_add(1), list_depth);
             }
         }
         Object::Dictionary(dict) => {
@@ -101,7 +104,7 @@ fn walk_kid(
                 }
                 return;
             }
-            walk_elem(walk, dict, page, role, depth.saturating_add(1));
+            walk_elem(walk, dict, page, role, depth.saturating_add(1), list_depth);
         }
         _ => {}
     }
@@ -113,6 +116,7 @@ fn walk_elem(
     page: Option<usize>,
     parent_role: Option<Role>,
     depth: u32,
+    parent_list_depth: u8,
 ) {
     if depth > MAX_STRUCT_DEPTH || walk.visited.len() > MAX_STRUCT_NODES {
         return;
@@ -122,15 +126,22 @@ fn walk_elem(
         .and_then(Object::as_reference)
         .and_then(|id| walk.page_index.get(&id).copied())
         .or(page);
-    let role = dict
-        .get(b"S")
-        .and_then(Object::as_name)
-        .and_then(parse_role)
-        .or(parent_role);
+    let name = dict.get(b"S").and_then(Object::as_name);
+    let list_depth = if name == Some(b"L".as_slice()) {
+        parent_list_depth.saturating_add(1).max(1)
+    } else {
+        parent_list_depth
+    };
+    let role = match name {
+        Some(b"L") => Some(Role::List(list_depth.max(1))),
+        Some(b"LI") => Some(Role::ListItem(list_depth.max(1))),
+        Some(n) => parse_role(n).or(parent_role),
+        None => parent_role,
+    };
     let Some(kids) = dict.get(b"K") else {
         return;
     };
-    walk_kid(walk, kids, page, role, depth.saturating_add(1));
+    walk_kid(walk, kids, page, role, depth.saturating_add(1), list_depth);
 }
 
 fn parse_role(name: &[u8]) -> Option<Role> {
@@ -146,8 +157,8 @@ fn parse_role(name: &[u8]) -> Option<Role> {
         b"TR" => Role::Tr,
         b"TH" => Role::Th,
         b"TD" => Role::Td,
-        b"L" => Role::List,
-        b"LI" => Role::ListItem,
+        b"L" => Role::List(1),
+        b"LI" => Role::ListItem(1),
         _ => return None,
     })
 }
@@ -217,8 +228,31 @@ mod tests {
         assert_eq!(parse_role(b"Table"), Some(Role::Table));
         assert_eq!(parse_role(b"TR"), Some(Role::Tr));
         assert_eq!(parse_role(b"TH"), Some(Role::Th));
-        assert_eq!(parse_role(b"L"), Some(Role::List));
-        assert_eq!(parse_role(b"LI"), Some(Role::ListItem));
+        assert_eq!(parse_role(b"L"), Some(Role::List(1)));
+        assert_eq!(parse_role(b"LI"), Some(Role::ListItem(1)));
         assert_eq!(parse_role(b"P"), None);
+    }
+
+    #[test]
+    fn nested_list_roles_carry_depth() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/L/Pg 3 0 R/K[7 0 R 8 0 R]>> endobj
+7 0 obj <</Type/StructElem/S/LI/Pg 3 0 R/K 0>> endobj
+8 0 obj <</Type/StructElem/S/LI/Pg 3 0 R/K[9 0 R 10 0 R]>> endobj
+9 0 obj <</Type/StructElem/S/L/Pg 3 0 R/K 11 0 R>> endobj
+10 0 obj <</Type/StructElem/S/P/Pg 3 0 R/K 1>> endobj
+11 0 obj <</Type/StructElem/S/LI/Pg 3 0 R/K 2>> endobj
+";
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        let map = role_map(&doc);
+        assert_eq!(map.get(&(0, 0)), Some(&Role::ListItem(1)));
+        assert_eq!(map.get(&(0, 1)), Some(&Role::ListItem(1)));
+        assert_eq!(map.get(&(0, 2)), Some(&Role::ListItem(2)));
     }
 }
