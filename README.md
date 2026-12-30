@@ -51,7 +51,7 @@ cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
-Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, encodes decoded 8-bit Gray/RGB/CMYK rasters to PNG, follows nested Form XObjects, and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
+Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, and encodes other supported rasters to PNG with the in-crate encoder. That includes DeviceGray, DeviceRGB, and DeviceCMYK at 1, 2, 4, 8, or 16 bits per component (16-bit samples are downsampled to 8), `/Indexed` images with a Gray/RGB/CMYK base (written as palette PNGs), `/ImageMask` 1-bit stencils as grayscale, and `/ICCBased` spaces whose `/N` is 1, 3, or 4. Soft masks and full ICC profiles are skipped. Extraction follows nested Form XObjects and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
 
 ### Exit status and errors
 
@@ -82,7 +82,7 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
-The bindings require Python 3.11 or later.
+The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer.
 
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
@@ -102,12 +102,12 @@ result.write_images("figs")
 batch = pdfmd.convert_many(["a.pdf", "b.pdf", raw_bytes], workers=8)
 ```
 
-An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library.
+An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library. That Python CLI uses argparse, so a usage error exits with status 2; conversion and I/O failures still exit 1.
 
 ### C ABI
 
 ```c
-PdfmdResult *r = pdfmd_convert(bytes, len, false, NULL);
+PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
@@ -123,6 +123,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
 - **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
 - **Text & margins:** preserves bullet/ordered lists (including wrapped multi-line items), bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, repeating header/footer stripping, and rotated margin stamps.
+- **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
 
 ## Performance
 
@@ -168,7 +169,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-601 Rust tests (495 library unit + 26 CLI + 31 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+635 Rust tests (527 library unit + 26 CLI + 31 integration + 46 end-to-end quality + 5 scorer unit tests) plus 39 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
 
 ```sh
 cargo test --all-targets --all-features

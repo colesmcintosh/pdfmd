@@ -2,8 +2,16 @@
 //! the page into horizontal bands so full-width content (tables, captions,
 //! title blocks) is read whole instead of being cut down a gutter.
 
-use super::{visual_lines, VLine};
+use super::lines::is_caption_line;
+use super::{plain_line, visual_lines, VLine};
 use crate::extract::layout::{Span, SpanKind};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Wide,
+    Prose,
+    Neutral,
+}
 
 /// A stretch of one line's text with no gap wider than about an em. Prose
 /// lines are one long run; table rows break into short cell-sized runs.
@@ -40,13 +48,7 @@ pub(super) fn page_bands<'a>(spans: &[&'a Span]) -> (Vec<f32>, Vec<Band<'a>>) {
         return (Vec::new(), vec![whole_page(spans, false)]);
     };
 
-    #[derive(Clone, Copy, PartialEq)]
-    enum Kind {
-        Wide,
-        Prose,
-        Neutral,
-    }
-    let kinds: Vec<Kind> = runs
+    let mut kinds: Vec<Kind> = runs
         .iter()
         .map(|line| {
             if line.iter().any(|r| gaps.iter().any(|&g| r.crosses(g))) {
@@ -58,6 +60,7 @@ pub(super) fn page_bands<'a>(spans: &[&'a Span]) -> (Vec<f32>, Vec<Band<'a>>) {
             }
         })
         .collect();
+    attach_caption_wraps(&lines, &runs, &gaps, &mut kinds);
 
     // Consecutive non-wide lines are columns only when enough of them are
     // prose; a stretch of short table cells sitting directly next to a
@@ -145,6 +148,57 @@ pub(super) fn split_columns<'a>(spans: &[&'a Span], gaps: &[f32]) -> Vec<Vec<&'a
     }
     cols.retain(|c| !c.is_empty());
     cols
+}
+
+/// A full-width caption often wraps onto a short last line that sits in one
+/// column. Keep those continuation lines with the caption so the two-column
+/// band below does not split the sentence.
+fn attach_caption_wraps(lines: &[VLine<'_>], runs: &[Vec<Run>], gaps: &[f32], kinds: &mut [Kind]) {
+    let mut i = 0;
+    while i < lines.len() {
+        if kinds[i] != Kind::Wide || !is_caption_line(&plain_line(&lines[i])) {
+            i += 1;
+            continue;
+        }
+        let cap_x = runs[i].first().map(|r| r.x0).unwrap_or(0.0);
+        let cap_size = line_font(&lines[i]);
+        let mut j = i + 1;
+        while j < lines.len() {
+            if is_caption_line(&plain_line(&lines[j])) {
+                break;
+            }
+            let dy = (lines[j - 1].y - lines[j].y).abs();
+            let here = line_font(&lines[j]);
+            if dy > cap_size.max(here) * 1.5 {
+                break;
+            }
+            if (here - cap_size).abs() > cap_size * 0.08 {
+                break;
+            }
+            if straddles_gutter(&runs[j], gaps) || runs[j].len() != 1 {
+                break;
+            }
+            if (runs[j][0].x0 - cap_x).abs() > cap_size * 1.5 {
+                break;
+            }
+            kinds[j] = Kind::Wide;
+            j += 1;
+        }
+        i = j.max(i + 1);
+    }
+}
+
+fn line_font(line: &VLine<'_>) -> f32 {
+    line.spans
+        .iter()
+        .filter(|s| s.kind == SpanKind::Text)
+        .map(|s| s.font_size)
+        .fold(1.0f32, f32::max)
+}
+
+fn straddles_gutter(runs: &[Run], gaps: &[f32]) -> bool {
+    gaps.iter()
+        .any(|&g| runs.iter().any(|r| r.x1 <= g + 1.0) && runs.iter().any(|r| r.x0 >= g - 1.0))
 }
 
 fn line_runs(line: &VLine<'_>) -> Vec<Run> {
@@ -345,5 +399,73 @@ mod tests {
         assert!(bands[0].split);
         assert!(!bands[1].split);
         assert!(bands[2].split);
+    }
+
+    #[test]
+    fn wrapped_caption_tail_stays_with_the_full_width_caption() {
+        let mk = |text: &str, x: f32, y: f32, width: f32, size: f32| Span {
+            text: text.into(),
+            x,
+            y,
+            width,
+            height: size,
+            font_size: size,
+            bold: false,
+            italic: false,
+            mono: false,
+            kind: SpanKind::Text,
+            mcid: None,
+            space_before: false,
+        };
+        let mut owned = Vec::new();
+        owned.push(mk(
+            "Figure 1: Overview of the pipeline spanning the full page width of the caption",
+            72.0,
+            700.0,
+            450.0,
+            10.0,
+        ));
+        owned.push(mk(
+            "and the last wrapped caption line.",
+            72.0,
+            688.0,
+            160.0,
+            10.0,
+        ));
+        for i in 0..8 {
+            let y = 650.0 - i as f32 * 14.0;
+            owned.push(mk(
+                "left column prose line reads onward",
+                72.0,
+                y,
+                210.0,
+                11.0,
+            ));
+            owned.push(mk(
+                "right column prose line reads onward",
+                320.0,
+                y,
+                210.0,
+                11.0,
+            ));
+        }
+        let refs: Vec<&Span> = owned.iter().collect();
+        let (_, bands) = page_bands(&refs);
+        assert!(bands.len() >= 2, "expected caption band then columns");
+        assert!(!bands[0].split, "caption band should stay full width");
+        let caption: String = bands[0]
+            .spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            caption.contains("last wrapped caption line"),
+            "caption tail leaked into columns: {caption}"
+        );
+        assert!(
+            bands[1].split,
+            "body below the caption should stay two-column"
+        );
     }
 }
