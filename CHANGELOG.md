@@ -25,6 +25,7 @@ covering changes since `v0.4.1`.
 
 ### Changed
 
+- Content-stream numbers are parsed from the operand bytes. Short integers and decimals skip `from_utf8` and `f32::from_str`; longer mantissas still use the standard parser so token values stay the same.
 - **Breaking change for Python users.** The bindings now require Python 3.11 or later, and building them needs setuptools 84.1.0 or newer. The Rust CLI is unchanged. ([#84](https://github.com/colesmcintosh/pdfmd/pull/84))
 
 ## [0.5.0] - 2026-12-04
