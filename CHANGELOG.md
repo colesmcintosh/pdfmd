@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- `/Link` annotations with a `/URI` action are emitted as Markdown links. Painted text whose box falls inside the annotation `/Rect` becomes `[text](uri)`, including wrapped multi-line runs of the same URI. Internal `/GoTo` and `/Dest` links are skipped.
+
 ### Fixed
 
 - Wrapped lines now rejoin compounds, dates, and URLs without inserting a space after a line-end hyphen (`Density-Based`, `2025-10-20`) and without dropping a real compound hyphen when the same `foo-bar` form appears unwrapped elsewhere in the document (`inference-time`, `min-centroid`). Soft hyphenation (`hyphen-` / `ation` → `hyphenation`) is unchanged. URLs that wrap mid-token are concatenated with no space.

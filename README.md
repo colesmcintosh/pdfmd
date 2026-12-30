@@ -124,6 +124,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 - **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
 - **Text & margins:** preserves bullet/ordered lists (including wrapped multi-line items), bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
 - **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
+- **Links:** `/Link` annotations with a `/URI` action become `[text](uri)` when painted text falls inside the annotation `/Rect`. Only `http`, `https`, and `mailto` destinations are emitted; other schemes stay plain text. Wrapped multi-line runs of the same URI merge into one link. Internal `/GoTo` and `/Dest` links are omitted: Markdown has no PDF named-destination target.
 
 ## Performance
 
@@ -201,6 +202,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
 - Fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
+- URI links come from `/Link` annotations. Internal `/GoTo` / `/Dest` jumps, other annotation subtypes, and a general annotation toolkit are out of scope.
 
 ## Contributing & License
 

@@ -74,6 +74,7 @@ fn layout_from_raw(raw: &str) -> PageLayout {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         });
         y -= 14.0;
     }
@@ -160,8 +161,11 @@ fn format_page_layout(
             }
         }
     }
-    let notes: Vec<&str> = margin_notes.iter().map(|s| s.text.trim()).collect();
-    parts.push(escape_paragraph(escape_inline(&notes.join(" "))));
+    let notes: Vec<String> = margin_notes
+        .iter()
+        .map(|s| wrap_span_text(s, &escape_inline(s.text.trim())))
+        .collect();
+    parts.push(escape_paragraph(notes.join(" ")));
     join_blocks(parts)
 }
 
@@ -365,7 +369,9 @@ fn format_line_block(
         if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, median) {
             let body = if lines.iter().any(|l| {
                 let styled = style_line(l);
-                styled.contains("<sub>") || styled.contains("<sup>")
+                styled.contains("<sub>")
+                    || styled.contains("<sup>")
+                    || l.spans.iter().any(|s| s.uri.is_some())
             }) {
                 strip_heading_prefix(&join_paragraph(lines, compounds))
             } else {
@@ -402,10 +408,13 @@ fn format_wrapped_list(
     items.join("\n")
 }
 
-// Detection stays on the plain text; the rendered title keeps scripts.
+// Detection stays on the plain text; the rendered title keeps scripts and links.
 fn heading_text(line: &VLine<'_>, plain: &str) -> String {
     let styled = style_line(line);
-    if styled.contains("<sub>") || styled.contains("<sup>") {
+    if styled.contains("<sub>")
+        || styled.contains("<sup>")
+        || line.spans.iter().any(|s| s.uri.is_some())
+    {
         strip_heading_prefix(&styled)
     } else {
         escape_inline(&strip_heading_prefix(plain))
@@ -832,21 +841,19 @@ fn push_script(out: &mut String, text: &str, (open, close): (&str, &str)) {
 }
 
 fn style_line(line: &VLine<'_>) -> String {
-    let mut out = String::new();
-    for (i, s) in line.spans.iter().enumerate() {
+    wrap_linked_runs(&line.spans, |chunk, i, s| {
         if s.kind == SpanKind::Image {
-            push_image_mark(&mut out, &s.text);
-            continue;
+            push_image_mark(chunk, &s.text);
+            return;
         }
         if i > 0 {
             if let Some(tags) = script_tags(line.spans[i - 1], s, line.y) {
-                push_script(&mut out, &s.text, tags);
-                continue;
+                push_script(chunk, &s.text, tags);
+                return;
             }
         }
-        push_span(&mut out, s, true);
-    }
-    out
+        push_span(chunk, s, true);
+    })
 }
 
 /// Append one span, restoring the word break the extractor recorded but did
@@ -1107,6 +1114,60 @@ pub(super) fn plain_line(line: &VLine<'_>) -> String {
     }
 }
 
+fn linked_plain_line(line: &VLine<'_>) -> String {
+    wrap_linked_runs(&line.spans, |out, _, s| {
+        if s.kind != SpanKind::Image {
+            push_span(out, s, false);
+        }
+    })
+    .trim()
+    .to_string()
+}
+
+pub(super) fn linked_cell_text(spans: &[&Span]) -> String {
+    wrap_linked_runs(spans, |out, _, s| {
+        if s.space_before && !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(s.text.trim());
+    })
+}
+
+fn wrap_span_text(span: &Span, text: &str) -> String {
+    match span.uri.as_deref() {
+        Some(uri) if !text.is_empty() => crate::markdown_link(text, uri),
+        _ => text.to_string(),
+    }
+}
+
+/// Style or join a run of spans, wrapping consecutive spans that share a URI.
+fn wrap_linked_runs(spans: &[&Span], mut push: impl FnMut(&mut String, usize, &Span)) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < spans.len() {
+        let uri = spans[i].uri.as_deref();
+        let mut j = i + 1;
+        while j < spans.len() && spans[j].uri.as_deref() == uri {
+            j += 1;
+        }
+        if spans[i].space_before && !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        let mut chunk = String::new();
+        for (k, span) in spans.iter().enumerate().take(j).skip(i) {
+            push(&mut chunk, k, span);
+        }
+        match uri {
+            Some(uri) if !chunk.trim().is_empty() => {
+                out.push_str(&crate::markdown_link(chunk.trim(), uri));
+            }
+            _ => out.push_str(&chunk),
+        }
+        i = j;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,6 +1199,7 @@ mod tests {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         }
     }
 
@@ -1429,6 +1491,7 @@ mod tests {
             kind: SpanKind::Image,
             mcid: None,
             space_before: false,
+            uri: None,
         };
         let page = PageLayout {
             text: String::new(),

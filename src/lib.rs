@@ -3,7 +3,7 @@
 //! The crate owns the path from bytes to Markdown: xref and object streams,
 //! DEFLATE, fonts and ToUnicode CMaps, content operators, and layout
 //! heuristics. Positioned spans are reconstructed into columns, GFM tables,
-//! headings, lists, and emphasis. Encrypted PDFs and `LZWDecode` return
+//! headings, lists, emphasis, and URI links. Encrypted PDFs and `LZWDecode` return
 //! [`Error`].
 //!
 //! [`ffi`] exposes the same conversion over a C ABI; the `python/` package
@@ -101,6 +101,7 @@ pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Resul
         rewrite_image_marks(&mut markdown, dir);
     }
 
+    merge_continued_links(&mut markdown);
     promote_document_title(&mut markdown);
     ensure_trailing_newline(&mut markdown);
     Ok(ConvertResult {
@@ -174,13 +175,36 @@ fn rewrite_image_marks(markdown: &mut String, dir: &str) {
     *markdown = out;
 }
 
+/// Wrap `label` as a CommonMark link to `dest`.
+pub(crate) fn markdown_link(label: &str, dest: &str) -> String {
+    format!(
+        "[{}]({})",
+        markdown_link_label(label),
+        markdown_link_destination(dest)
+    )
+}
+
+fn markdown_link_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    for c in label.chars() {
+        match c {
+            '\\' | '[' | ']' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Format `path` as a CommonMark link destination.
 ///
 /// Bare destinations cannot contain spaces, ASCII controls, a leading `<`,
 /// unbalanced parentheses, or a backslash that would escape the next
 /// character. Those paths use the `<...>` form. Paths that already parse as
 /// a bare destination are returned unchanged so ordinary output stays put.
-fn markdown_link_destination(path: &str) -> String {
+pub(crate) fn markdown_link_destination(path: &str) -> String {
     if is_bare_commonmark_destination(path) {
         return path.to_string();
     }
@@ -229,6 +253,108 @@ fn is_bare_commonmark_destination(path: &str) -> bool {
         }
     }
     depth == 0
+}
+
+/// Join `[a](u) [b](u)` pairs left by wrapped lines of one URI link.
+fn merge_continued_links(markdown: &mut String) {
+    if !markdown.contains("](") {
+        return;
+    }
+    let src = std::mem::take(markdown);
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < src.len() {
+        let Some(rel) = src[i..].find("](") else {
+            out.push_str(&src[i..]);
+            break;
+        };
+        let close = i + rel;
+        out.push_str(&src[i..close]);
+        let after = &src[close + 2..];
+        let Some((dest, consumed)) = read_link_destination(after) else {
+            out.push_str("](");
+            i = close + 2;
+            continue;
+        };
+        let mut end = close + 2 + consumed;
+        let mut label_extra = String::new();
+        loop {
+            let tail = &src[end..];
+            let next = if let Some(stripped) = tail.strip_prefix(" [") {
+                Some((" ", stripped, 2usize))
+            } else {
+                tail.strip_prefix('[')
+                    .map(|stripped| ("", stripped, 1usize))
+            };
+            let Some((gap, rest, skip)) = next else {
+                break;
+            };
+            let Some(label_end) = rest.find("](") else {
+                break;
+            };
+            let next_after = &rest[label_end + 2..];
+            let Some((dest2, consumed2)) = read_link_destination(next_after) else {
+                break;
+            };
+            if dest2 != dest {
+                break;
+            }
+            let next_label = &rest[..label_end];
+            let left_hyphen = out.ends_with('-') || label_extra.ends_with('-');
+            if left_hyphen && next_label.starts_with(char::is_lowercase) {
+                if label_extra.ends_with('-') {
+                    label_extra.pop();
+                } else if out.ends_with('-') {
+                    out.pop();
+                }
+            } else if !gap.is_empty()
+                && !out.ends_with(' ')
+                && !label_extra.ends_with(' ')
+                && !next_label.starts_with(' ')
+            {
+                label_extra.push(' ');
+            }
+            label_extra.push_str(next_label);
+            end += skip + label_end + 2 + consumed2;
+        }
+        out.push_str(&label_extra);
+        out.push_str("](");
+        out.push_str(dest);
+        out.push(')');
+        i = end;
+    }
+    *markdown = out;
+}
+
+fn read_link_destination(s: &str) -> Option<(&str, usize)> {
+    if s.starts_with('<') {
+        let bytes = s.as_bytes();
+        let mut i = 1;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'>' if bytes.get(i + 1) == Some(&b')') => {
+                    return Some((&s[..i + 1], i + 2));
+                }
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some((&s[..i], i + 1)),
+            ')' => depth -= 1,
+            '\\' => {
+                let _ = chars.next();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Promote the first paragraph of the document to an H1 — that's the
@@ -294,6 +420,30 @@ mod tests {
         let mut punct = "\u{0001}img-001.png\u{0001}".to_string();
         rewrite_image_marks(&mut punct, "figs(");
         assert_eq!(punct, "![](<figs(/img-001.png>)");
+    }
+
+    #[test]
+    fn markdown_link_escapes_label_and_destination() {
+        assert_eq!(
+            markdown_link("docs", "https://example.com"),
+            "[docs](https://example.com)"
+        );
+        assert_eq!(
+            markdown_link("see [docs]", "https://example.com/a b"),
+            "[see \\[docs\\]](<https://example.com/a b>)"
+        );
+    }
+
+    #[test]
+    fn merge_continued_links_joins_wrapped_runs_of_one_uri() {
+        let mut s = String::from(
+            "see [linked title](https://example.com/p) [continues](https://example.com/p) now",
+        );
+        merge_continued_links(&mut s);
+        assert_eq!(s, "see [linked title continues](https://example.com/p) now");
+        let mut different = String::from("[a](https://a.example) [b](https://b.example)");
+        merge_continued_links(&mut different);
+        assert_eq!(different, "[a](https://a.example) [b](https://b.example)");
     }
 
     #[test]

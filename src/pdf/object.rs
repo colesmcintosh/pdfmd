@@ -43,7 +43,6 @@ impl Object {
         as_name(Name) -> &[u8] = |n| n;
         as_stream(Stream) -> &Stream = |s| s;
         as_reference(Reference) -> ObjectId = |id| *id;
-        #[allow(dead_code)]
         as_string(String) -> &[u8] = |s| s;
         as_boolean(Boolean) -> bool = |b| *b;
     }

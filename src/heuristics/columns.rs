@@ -367,6 +367,7 @@ mod tests {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         };
         let mut owned = Vec::new();
         for i in 0..5 {
@@ -416,6 +417,7 @@ mod tests {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         };
         let mut owned = Vec::new();
         owned.push(mk(

@@ -53,6 +53,33 @@ fn converts_the_bundled_reference_pdf() {
 }
 
 #[test]
+fn sample_pdf_emits_uri_annotation_links() {
+    let bytes = std::fs::read(reference_pdf()).expect("read fixture");
+    let out =
+        pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default()).expect("convert");
+    let md = &out.markdown;
+    assert!(
+        md.contains("](https://arxiv.org/abs/2605.08070v1)"),
+        "arXiv stamp URI missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://ai.meta.com/blog/meta-llama-3-1/)"),
+        "bibliography URL missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://arxiv.org/abs/arXiv:2503.05980)"),
+        "linked reference title missing:\n{md}"
+    );
+    let link_count = md.matches("](http").count();
+    assert!(
+        link_count >= 20,
+        "expected sample.pdf URI links in Markdown, found {link_count}:\n{md}"
+    );
+    // Internal GoTo citations stay plain text.
+    assert!(!md.contains("cite."), "{md}");
+}
+
+#[test]
 fn page_breaks_insert_horizontal_rules() {
     let bytes = std::fs::read(reference_pdf()).expect("read fixture");
     let with = pdfmd::convert_pdf_to_markdown(
