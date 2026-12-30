@@ -2753,6 +2753,29 @@ fn sample_pdf_recovers_section_and_subsection_headings() {
 }
 
 #[test]
+fn sample_pdf_wraps_uri_links_without_breaking_structure() {
+    let md = convert_sample_pdf();
+    assert!(md.contains("](https://arxiv.org/abs/2605.08070v1)"), "{md}");
+    assert!(
+        md.contains("[https://ai.meta.")
+            || md.contains("](https://ai.meta.com/blog/meta-llama-3-1/)"),
+        "{md}"
+    );
+    assert_eq!(parse_tables(&md).len(), 5, "{md}");
+    assert!(
+        md.starts_with("# VecCISC:"),
+        "{}",
+        md.lines().next().unwrap_or("")
+    );
+    assert!(
+        parse_headings(&md)
+            .iter()
+            .any(|(l, t)| *l == 1 && t.contains("Introduction")),
+        "{md}"
+    );
+}
+
+#[test]
 fn sample_pdf_converts_bullet_lists_and_escapes_prompts() {
     let md = convert_sample_pdf();
     let items = parse_list_items(&md);

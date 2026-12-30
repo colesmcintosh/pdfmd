@@ -191,10 +191,11 @@ fn ruled_table_component(spans: &[&Span], rects: &[PathRect]) -> Option<(String,
     }
 
     let mut grid: Vec<Vec<String>> = vec![vec![String::new(); cols]; rows];
+    let mut cell_spans: Vec<Vec<Vec<&Span>>> = vec![vec![Vec::new(); cols]; rows];
     // Per cell, each text line's baseline and whether it opens with a figure.
     let mut baselines: Vec<Vec<Vec<(f32, bool)>>> = vec![vec![Vec::new(); cols]; rows];
     let mut filled = 0usize;
-    for span in spans.iter().filter(|s| s.kind == SpanKind::Text) {
+    for span in spans.iter().copied().filter(|s| s.kind == SpanKind::Text) {
         let Some(c) = cell_index(&xs, span.x + span.width * 0.3) else {
             continue;
         };
@@ -213,6 +214,7 @@ fn ruled_table_component(spans: &[&Span], rects: &[PathRect]) -> Option<(String,
                 grid[r][c].push(' ');
             }
             grid[r][c].push_str(span.text.trim());
+            cell_spans[r][c].push(span);
             let seen = &mut baselines[r][c];
             if seen
                 .iter()
@@ -258,6 +260,13 @@ fn ruled_table_component(spans: &[&Span], rects: &[PathRect]) -> Option<(String,
     });
     if stacked {
         return None;
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            if cell_spans[r][c].iter().any(|s| s.uri.is_some()) {
+                grid[r][c] = super::linked_cell_text(&cell_spans[r][c]);
+            }
+        }
     }
     let md = render_gfm(&grid)?;
     Some((md, bbox))
@@ -389,7 +398,7 @@ fn borderless_run(lines: &[VLine<'_>]) -> Option<(usize, String)> {
     // Prose broken at wide word gaps has no gutters that hold from row to
     // row; a real table's cells stay inside their columns (a spanning
     // header or two aside).
-    let straddles = |row: &Row| {
+    let straddles = |row: &Row<'_>| {
         row.cells
             .iter()
             .any(|cell| columns.iter().filter(|&&c| overlap(cell, c) > 1.0).count() > 1)
@@ -534,18 +543,19 @@ pub(super) fn table_at(lines: &[VLine<'_>], i: usize) -> Option<(usize, String)>
     Some(table)
 }
 
-struct Cell {
+struct Cell<'a> {
     x0: f32,
     x1: f32,
     text: String,
     // Table detection measures the source text, excluding generated tags.
     markup_len: usize,
+    spans: Vec<&'a Span>,
 }
 
-struct Row {
+struct Row<'a> {
     y: f32,
     size: f32,
-    cells: Vec<Cell>,
+    cells: Vec<Cell<'a>>,
 }
 
 /// Fold a lone label drawn between two rows (a `\multirow` cell centred on
@@ -623,8 +633,8 @@ fn fold_row_labels(grid: &mut Vec<(f32, Vec<String>)>) {
 /// Leading lines that read as table rows: every cell short, and no gap
 /// between rows much taller than the text. A single-cell line is kept
 /// only between multi-cell rows.
-fn table_rows(lines: &[VLine<'_>]) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
+fn table_rows<'a>(lines: &[VLine<'a>]) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row<'a>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if is_caption_line(&plain_line(line)) {
             break;
@@ -671,7 +681,7 @@ fn table_rows(lines: &[VLine<'_>]) -> Vec<Row> {
     rows
 }
 
-fn rows_horizontally_overlap(a: &[Cell], b: &[Cell]) -> bool {
+fn rows_horizontally_overlap(a: &[Cell<'_>], b: &[Cell<'_>]) -> bool {
     a.iter()
         .any(|ca| b.iter().any(|cb| overlaps((ca.x0, ca.x1), (cb.x0, cb.x1))))
 }
@@ -686,7 +696,7 @@ fn overlaps(a: (f32, f32), b: (f32, f32)) -> bool {
 
 /// The column a cell sits in: the one it overlaps most, or the nearest
 /// within a few points for a cell that slips into a gutter.
-fn column_of(columns: &[(f32, f32)], cell: &Cell) -> Option<usize> {
+fn column_of(columns: &[(f32, f32)], cell: &Cell<'_>) -> Option<usize> {
     let (best, amount) = columns
         .iter()
         .enumerate()
@@ -696,11 +706,11 @@ fn column_of(columns: &[(f32, f32)], cell: &Cell) -> Option<usize> {
 }
 
 /// Horizontal overlap of a cell with a column; negative is the gap between.
-fn overlap(cell: &Cell, column: (f32, f32)) -> f32 {
+fn overlap(cell: &Cell<'_>, column: (f32, f32)) -> f32 {
     cell.x1.min(column.1) - cell.x0.max(column.0)
 }
 
-fn is_table_row(row: &[Cell]) -> bool {
+fn is_table_row(row: &[Cell<'_>]) -> bool {
     if row.len() < 2 {
         return false;
     }
@@ -739,13 +749,13 @@ fn is_equation_number(t: &str) -> bool {
     !digits.is_empty() && digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn short_cell(cell: &Cell) -> bool {
+fn short_cell(cell: &Cell<'_>) -> bool {
     let t = cell.text.trim();
     t.len() - cell.markup_len <= 48 && t.split_whitespace().count() <= 8
 }
 
-fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
-    let mut cells: Vec<Cell> = Vec::new();
+fn split_cells<'a>(line: &VLine<'a>) -> Vec<Cell<'a>> {
+    let mut cells: Vec<Cell<'a>> = Vec::new();
     let size = line
         .spans
         .iter()
@@ -769,6 +779,7 @@ fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
                     last.text.push_str(&span.text);
                 }
                 last.x1 = last.x1.max(span.x + span.width);
+                last.spans.push(span);
                 continue;
             }
         }
@@ -777,7 +788,15 @@ fn split_cells(line: &VLine<'_>) -> Vec<Cell> {
             x1: span.x + span.width,
             text: span.text.clone(),
             markup_len: 0,
+            spans: vec![span],
         });
+    }
+    for cell in &mut cells {
+        if cell.spans.iter().any(|s| s.uri.is_some()) {
+            let linked = super::linked_cell_text(&cell.spans);
+            cell.markup_len += linked.len().saturating_sub(cell.text.len());
+            cell.text = linked;
+        }
     }
     cells
 }
@@ -853,6 +872,7 @@ mod tests {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         }
     }
 

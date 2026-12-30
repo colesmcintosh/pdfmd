@@ -21,6 +21,8 @@ pub struct Span {
     pub mcid: Option<u32>,
     /// Word-break recovered before this span (`TJ` gap / `Td`), not a glyph.
     pub space_before: bool,
+    /// URI from a `/Link` annotation whose `/Rect` covers this span.
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
