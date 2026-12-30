@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Composite (Type 0 / CID) fonts without a usable ToUnicode map recover text from an embedded `/Encoding` CMap, the descendant font program (TrueType `cmap` or CFF charset names), and `/CIDSystemInfo` UCS orderings. Predefined CJK CMaps remain a follow-up.
+
 ### Fixed
 
 - Image links now emit a valid CommonMark destination when `--extract-images` / `image_dir` contains spaces or other characters that cannot appear in a bare destination. Paths that were already valid stay unchanged, so `![](figs/img-001.png)` does not churn. The library, CLI, C ABI, and Python bindings share this rewrite. ([#83](https://github.com/colesmcintosh/pdfmd/issues/83))

@@ -1,15 +1,19 @@
 //! Per-font byte → text decoder.
 //!
 //! Combines a base encoding, a /Differences override, and an optional
-//! /ToUnicode CMap into a single `decode` entry point.
+//! /ToUnicode CMap into a single `decode` entry point. Composite fonts
+//! without ToUnicode fall back to an encoding CMap, the descendant font
+//! program, or a UCS CIDSystemInfo ordering.
 
 use std::collections::HashMap;
 
 use crate::pdf::{Document, Object, ObjectId};
 
-use super::cmap::{self, CMap};
+use super::cff;
+use super::cmap::{self, CMap, EncodingCMap};
 use super::encoding::BaseEncoding;
 use super::glyphs::glyph_to_string;
+use super::sfnt;
 
 #[derive(Debug, Default)]
 pub struct PdfFont {
@@ -30,6 +34,22 @@ pub struct PdfFont {
     simple_table: Option<Box<[Option<Box<str>>; 256]>>,
     /// Glyph advances, when the font dictionary carries them.
     metrics: Option<Metrics>,
+    /// Built only for composite fonts whose ToUnicode map is missing or empty.
+    composite: Option<CompositeFallback>,
+}
+
+/// Recovery path for Type 0 fonts that shipped without a usable ToUnicode map.
+#[derive(Debug, Default)]
+struct CompositeFallback {
+    /// `/Identity-H` or `/Identity-V`: the character code is the CID.
+    identity: bool,
+    encoding: Option<EncodingCMap>,
+    /// Some producers put a ToUnicode-style CMap in `/Encoding`.
+    encoding_unicode: Option<CMap>,
+    /// CID → Unicode from the descendant's embedded font program.
+    cid_unicode: HashMap<u32, Box<str>>,
+    /// `/CIDSystemInfo` Ordering is UCS/UCS2/UCS4, so the CID is a scalar.
+    ucs_cids: bool,
 }
 
 /// Advance widths in glyph units; `scale` maps them to text space
@@ -106,8 +126,19 @@ impl PdfFont {
             None => {}
         }
 
+        if font.kind == FontKind::Composite {
+            let to_unicode_ok = font
+                .to_unicode
+                .as_ref()
+                .map(|c| !c.is_empty())
+                .unwrap_or(false);
+            if !to_unicode_ok {
+                font.composite = Some(build_composite_fallback(doc, font_dict));
+            }
+        }
+
         font.code_width = match font.kind {
-            FontKind::Composite => font.to_unicode.as_ref().map_or(2, CMap::code_width),
+            FontKind::Composite => composite_code_width(&font),
             FontKind::Simple => 1,
         };
 
@@ -200,10 +231,39 @@ impl PdfFont {
                 if let Some(text) = self.decode_single_byte(code as u8) {
                     out.push_str(&text);
                 }
-            } else if let Some(text) = self.to_unicode.as_ref().and_then(|cmap| cmap.lookup(code)) {
-                out.push_str(text);
+            } else if let Some(text) = self.decode_composite(code) {
+                out.push_str(&text);
             }
         }
+    }
+
+    fn decode_composite(&self, code: u32) -> Option<std::borrow::Cow<'_, str>> {
+        if let Some(text) = self.to_unicode.as_ref().and_then(|cmap| cmap.lookup(code)) {
+            return Some(std::borrow::Cow::Borrowed(text));
+        }
+        let fallback = self.composite.as_ref()?;
+        if let Some(text) = fallback
+            .encoding_unicode
+            .as_ref()
+            .and_then(|cmap| cmap.lookup(code))
+        {
+            return Some(std::borrow::Cow::Borrowed(text));
+        }
+        let cid = if fallback.identity {
+            code
+        } else {
+            fallback.encoding.as_ref()?.lookup(code)?
+        };
+        if let Some(text) = fallback.cid_unicode.get(&cid) {
+            return Some(std::borrow::Cow::Borrowed(text));
+        }
+        if fallback.ucs_cids {
+            let ch = char::from_u32(cid)?;
+            if !ch.is_control() {
+                return Some(std::borrow::Cow::Owned(ch.to_string()));
+            }
+        }
+        None
     }
 
     /// Populate the 256-entry fast-path table. Called once at construction
@@ -361,6 +421,189 @@ fn follow_stream(doc: &Document<'_>, obj: Option<&Object>) -> Option<Vec<u8>> {
         doc.decode_stream(s).ok()
     } else {
         None
+    }
+}
+
+fn composite_code_width(font: &PdfFont) -> usize {
+    if let Some(cmap) = font.to_unicode.as_ref().filter(|c| !c.is_empty()) {
+        return cmap.code_width();
+    }
+    if let Some(fallback) = &font.composite {
+        if let Some(cmap) = fallback.encoding_unicode.as_ref().filter(|c| !c.is_empty()) {
+            return cmap.code_width();
+        }
+        if let Some(cmap) = fallback.encoding.as_ref().filter(|c| !c.is_empty()) {
+            return cmap.code_width();
+        }
+    }
+    2
+}
+
+fn build_composite_fallback(
+    doc: &Document<'_>,
+    font_dict: &crate::pdf::Dictionary,
+) -> CompositeFallback {
+    let mut fallback = CompositeFallback::default();
+    match font_dict.get(b"Encoding") {
+        Some(Object::Name(name)) => {
+            fallback.identity = name == b"Identity-H" || name == b"Identity-V";
+        }
+        Some(obj) => {
+            if let Some(stream) = follow_stream(doc, Some(obj)) {
+                let encoding = cmap::parse_encoding(&stream);
+                if !encoding.is_empty() {
+                    fallback.encoding = Some(encoding);
+                }
+                let unicode = cmap::parse(&stream);
+                if !unicode.is_empty() {
+                    fallback.encoding_unicode = Some(unicode);
+                }
+            }
+        }
+        None => {
+            // Encoding is required, but Identity is the usual default.
+            fallback.identity = true;
+        }
+    }
+
+    let Some(descendant) = descendant_dict(doc, font_dict) else {
+        return fallback;
+    };
+    fallback.ucs_cids = cid_ordering_is_ucs(doc, descendant);
+    fallback.cid_unicode = cid_unicode_from_program(doc, descendant);
+    fallback
+}
+
+fn descendant_dict<'a>(
+    doc: &'a Document<'_>,
+    font_dict: &'a crate::pdf::Dictionary,
+) -> Option<&'a crate::pdf::Dictionary> {
+    doc.deref(font_dict.get(b"DescendantFonts")?)
+        .as_array()?
+        .first()
+        .and_then(|d| doc.deref(d).as_dict())
+}
+
+fn cid_ordering_is_ucs(doc: &Document<'_>, descendant: &crate::pdf::Dictionary) -> bool {
+    let Some(info) = descendant
+        .get(b"CIDSystemInfo")
+        .and_then(|o| doc.deref(o).as_dict())
+    else {
+        return false;
+    };
+    let ordering = dict_text(doc, info.get(b"Ordering"));
+    matches!(ordering, Some("UCS" | "UCS2" | "UCS4"))
+}
+
+fn dict_text<'a>(doc: &'a Document<'_>, obj: Option<&'a Object>) -> Option<&'a str> {
+    let resolved = doc.deref(obj?);
+    let bytes = resolved.as_name().or_else(|| resolved.as_string())?;
+    std::str::from_utf8(bytes).ok()
+}
+
+fn cid_unicode_from_program(
+    doc: &Document<'_>,
+    descendant: &crate::pdf::Dictionary,
+) -> HashMap<u32, Box<str>> {
+    let Some(program) = font_program(doc, descendant) else {
+        return HashMap::new();
+    };
+    let (gid_unicode, gid_to_cid) = maps_from_program(&program);
+    if gid_unicode.is_empty() {
+        return HashMap::new();
+    }
+
+    let subtype = descendant
+        .get(b"Subtype")
+        .and_then(Object::as_name_str)
+        .unwrap_or("");
+    let mut out = HashMap::new();
+    if subtype == "CIDFontType0" || !gid_to_cid.is_empty() {
+        if !gid_to_cid.is_empty() {
+            for (gid, cid) in gid_to_cid {
+                if let Some(text) = gid_unicode.get(&gid) {
+                    out.insert(cid, text.clone().into_boxed_str());
+                }
+            }
+        } else {
+            // Name-keyed CFF: Identity CIDFonts treat the CID as the GID.
+            for (gid, text) in gid_unicode {
+                out.insert(gid, text.into_boxed_str());
+            }
+        }
+        return out;
+    }
+
+    match cid_to_gid_map(doc, descendant) {
+        CidToGid::Identity => {
+            for (gid, text) in gid_unicode {
+                out.insert(gid, text.into_boxed_str());
+            }
+        }
+        CidToGid::Table(table) => {
+            for (cid, gid) in table.into_iter().enumerate() {
+                if let Some(text) = gid_unicode.get(&(gid as u32)) {
+                    out.insert(cid as u32, text.clone().into_boxed_str());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn font_program(doc: &Document<'_>, descendant: &crate::pdf::Dictionary) -> Option<Vec<u8>> {
+    let descriptor = doc.deref(descendant.get(b"FontDescriptor")?).as_dict()?;
+    for key in [b"FontFile2".as_slice(), b"FontFile3", b"FontFile"] {
+        if let Some(bytes) = follow_stream(doc, descriptor.get(key)) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+fn maps_from_program(program: &[u8]) -> (HashMap<u32, String>, HashMap<u32, u32>) {
+    let mut gid_unicode = sfnt::gid_to_unicode(program);
+    let cff_bytes = sfnt::table(program, b"CFF ").unwrap_or(program);
+    let mut gid_to_cid = HashMap::new();
+    if looks_like_cff(cff_bytes) {
+        if let Some(maps) = cff::parse(cff_bytes) {
+            if gid_unicode.is_empty() {
+                gid_unicode = maps.gid_unicode;
+            } else {
+                for (gid, text) in maps.gid_unicode {
+                    gid_unicode.entry(gid).or_insert(text);
+                }
+            }
+            gid_to_cid = maps.gid_to_cid;
+        }
+    }
+    (gid_unicode, gid_to_cid)
+}
+
+fn looks_like_cff(data: &[u8]) -> bool {
+    data.len() >= 4 && data[0] == 1
+}
+
+enum CidToGid {
+    Identity,
+    Table(Vec<u16>),
+}
+
+fn cid_to_gid_map(doc: &Document<'_>, descendant: &crate::pdf::Dictionary) -> CidToGid {
+    match descendant.get(b"CIDToGIDMap") {
+        Some(Object::Name(name)) if name == b"Identity" => CidToGid::Identity,
+        Some(obj) => {
+            if let Some(bytes) = follow_stream(doc, Some(obj)) {
+                let mut table = Vec::with_capacity(bytes.len() / 2);
+                for chunk in bytes.chunks_exact(2) {
+                    table.push(u16::from_be_bytes([chunk[0], chunk[1]]));
+                }
+                CidToGid::Table(table)
+            } else {
+                CidToGid::Identity
+            }
+        }
+        None => CidToGid::Identity,
     }
 }
 
@@ -522,23 +765,22 @@ mod tests {
 
     #[test]
     fn decode_into_falls_through_to_raw_ascii() {
-        // Composite font (no simple_table) with no ToUnicode and no
-        // matching glyph: the slow-path's "byte >= 0x20" arm still emits
-        // the ASCII character.
+        // Composite Identity-H with no ToUnicode and no descendant program:
+        // recovery has nothing to map, so the codes stay silent. CID 0x41
+        // is not treated as Latin-1 'A'.
         let doc = load_minimal_doc_str(&[(
             4,
             "<</Type/Font/Subtype/Type0/Encoding/Identity-H/BaseFont/Foo>>",
         )]);
         let font = PdfFont::from_object(&doc, ObjectId(4, 0));
         let mut out = String::new();
-        // Composite path with no ToUnicode skips silently — covers the
-        // composite branch fall-through.
         font.decode_into(&[0x00, 0x41], &mut out);
         assert!(out.is_empty());
     }
 
     #[test]
     fn decode_into_composite_without_cmap_silently_skips() {
+        // Still empty when the descendant CIDFont and font program are absent.
         let doc = load_minimal_doc_str(&[(
             4,
             "<</Type/Font/Subtype/Type0/Encoding/Identity-H/BaseFont/Foo>>",
@@ -547,6 +789,333 @@ mod tests {
         let mut out = String::new();
         font.decode_into(&[0x00, 0x41, 0x00, 0x42], &mut out);
         assert!(out.is_empty());
+    }
+
+    fn stream_payload(payload: &[u8]) -> Vec<u8> {
+        let mut v = format!("<</Length {}>>\nstream\n", payload.len()).into_bytes();
+        v.extend_from_slice(payload);
+        v.extend_from_slice(b"\nendstream");
+        v
+    }
+
+    fn identity_truetype_doc(
+        encoding: &str,
+        cid_to_gid: Option<&[u8]>,
+    ) -> crate::pdf::Document<'static> {
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x41, 1), (0x42, 2)]);
+        let fontfile = stream_payload(&ttf);
+        let type0 = format!(
+            "<</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding/{encoding}/DescendantFonts [5 0 R]>>"
+        );
+        let mut descendant = String::from(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /FontDescriptor 6 0 R /DW 1000",
+        );
+        if cid_to_gid.is_some() {
+            descendant.push_str(" /CIDToGIDMap 8 0 R >>");
+        } else {
+            descendant.push_str(" /CIDToGIDMap /Identity >>");
+        }
+        let map_stream = cid_to_gid.map(stream_payload);
+        let mut objs: Vec<(u32, &[u8])> = vec![
+            (4, type0.as_bytes()),
+            (5, descendant.as_bytes()),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile2 7 0 R>>"),
+            (7, fontfile.as_slice()),
+        ];
+        if let Some(map) = map_stream.as_ref() {
+            objs.push((8, map.as_slice()));
+        }
+        crate::pdf::test_pdf::load_minimal_doc(&objs)
+    }
+
+    #[test]
+    fn identity_h_recovers_from_truetype_cmap() {
+        let doc = identity_truetype_doc("Identity-H", None);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01, 0x00, 0x02], &mut out);
+        assert_eq!(out, "AB");
+    }
+
+    #[test]
+    fn identity_v_recovers_from_truetype_cmap() {
+        let doc = identity_truetype_doc("Identity-V", None);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01], &mut out);
+        assert_eq!(out, "A");
+    }
+
+    #[test]
+    fn cid_to_gid_map_stream_is_applied() {
+        // CID 1 → GID 2 ('B'), CID 2 → GID 1 ('A').
+        let map = [0u8, 0, 0, 2, 0, 1];
+        let doc = identity_truetype_doc("Identity-H", Some(&map));
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01, 0x00, 0x02], &mut out);
+        assert_eq!(out, "BA");
+    }
+
+    #[test]
+    fn encoding_cmap_stream_maps_codes_through_gid() {
+        let cmap_bytes = b"\
+            1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+            1 begincidrange <0005> <0006> 1 endcidrange\n";
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x41, 1), (0x42, 2)]);
+        let encoding = stream_payload(cmap_bytes);
+        let fontfile = stream_payload(&ttf);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding 8 0 R/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 6 0 R /CIDToGIDMap /Identity >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile2 7 0 R>>"),
+            (7, fontfile.as_slice()),
+            (8, encoding.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x05, 0x00, 0x06], &mut out);
+        assert_eq!(out, "AB");
+    }
+
+    #[test]
+    fn encoding_stream_tounicode_style_bfchar_is_used() {
+        let cmap_bytes = b"1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <01> <0058> endbfchar\n";
+        let encoding = stream_payload(cmap_bytes);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding 5 0 R/DescendantFonts [6 0 R]>>",
+            ),
+            (5, encoding.as_slice()),
+            (6, b"<< /Type /Font /Subtype /CIDFontType2 >>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        assert_eq!(font.code_width, 1);
+        let mut out = String::new();
+        font.decode_into(&[0x01], &mut out);
+        assert_eq!(out, "X");
+    }
+
+    #[test]
+    fn identity_h_recovers_from_cff_charset_names() {
+        let cff = crate::extract::cff::minimal_name_keyed_cff(&[34, 35]);
+        let fontfile = stream_payload(&cff);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 6 0 R >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile3 7 0 R>>"),
+            (7, fontfile.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01, 0x00, 0x02], &mut out);
+        assert_eq!(out, "AB");
+    }
+
+    #[test]
+    fn ucs_cid_system_info_treats_cid_as_unicode() {
+        let doc = load_minimal_doc_str(&[
+            (
+                4,
+                "<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                "<</Type/Font/Subtype/CIDFontType2/CIDSystemInfo <</Registry (Adobe) /Ordering (UCS) /Supplement 0>> >>",
+            ),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x41, 0x00, 0x42], &mut out);
+        assert_eq!(out, "AB");
+    }
+
+    #[test]
+    fn predefined_cjk_encoding_name_is_still_unmapped() {
+        let doc = load_minimal_doc_str(&[(
+            4,
+            "<</Type/Font/Subtype/Type0/Encoding/UniGB-UCS2-H/DescendantFonts [5 0 R]>>",
+        ),
+        (
+            5,
+            "<</Type/Font/Subtype/CIDFontType0/CIDSystemInfo <</Registry (Adobe) /Ordering (GB1) /Supplement 2>> >>",
+        )]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x41], &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn to_unicode_still_wins_over_font_program() {
+        let payload = b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar <0001> <0058> endbfchar\n";
+        let to_unicode = stream_payload(payload);
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x41, 1)]);
+        let fontfile = stream_payload(&ttf);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 6 0 R /CIDToGIDMap /Identity >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile2 7 0 R>>"),
+            (7, fontfile.as_slice()),
+            (8, to_unicode.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01], &mut out);
+        assert_eq!(out, "X");
+    }
+
+    #[test]
+    fn empty_to_unicode_falls_back_to_truetype_cmap() {
+        let empty = stream_payload(b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x41, 1)]);
+        let fontfile = stream_payload(&ttf);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 6 0 R /CIDToGIDMap /Identity >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile2 7 0 R>>"),
+            (7, fontfile.as_slice()),
+            (8, empty.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01], &mut out);
+        assert_eq!(out, "A");
+    }
+
+    #[test]
+    fn cid_keyed_opentype_uses_cmap_and_charset() {
+        let cff = crate::extract::cff::minimal_cid_keyed_cff(&[10]);
+        let ttf_cmap_host = crate::extract::sfnt::minimal_ttf(&[(0x41, 1)]);
+        let cmap = crate::extract::sfnt::table(&ttf_cmap_host, b"cmap")
+            .expect("cmap")
+            .to_vec();
+        let otto = crate::extract::sfnt::pack_sfnt(b"OTTO", &[(b"cmap", cmap), (b"CFF ", cff)]);
+        let fontfile = stream_payload(&otto);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 6 0 R >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile3 7 0 R>>"),
+            (7, fontfile.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        // Identity-H: character code equals CID 10, which the CFF charset
+        // assigns to GID 1, which the cmap maps to 'A'.
+        font.decode_into(&[0x00, 0x0A], &mut out);
+        assert_eq!(out, "A");
+    }
+
+    #[test]
+    fn cid_keyed_cff_without_cmap_stays_unmapped() {
+        let cff = crate::extract::cff::minimal_cid_keyed_cff(&[10]);
+        let fontfile = stream_payload(&cff);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType0 /FontDescriptor 6 0 R >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile3 7 0 R>>"),
+            (7, fontfile.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x0A], &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn missing_encoding_defaults_to_identity() {
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x41, 1)]);
+        let fontfile = stream_payload(&ttf);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (4, b"<</Type/Font/Subtype/Type0/DescendantFonts [5 0 R]>>"),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType2 /FontDescriptor 6 0 R >>",
+            ),
+            (6, b"<</Type/FontDescriptor/FontName/Foo/FontFile2 7 0 R>>"),
+            (7, fontfile.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01], &mut out);
+        assert_eq!(out, "A");
+    }
+
+    #[test]
+    fn ucs_ordering_as_name_and_control_cids_are_handled() {
+        let doc = load_minimal_doc_str(&[
+            (
+                4,
+                "<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                "<</Type/Font/Subtype/CIDFontType2/CIDSystemInfo <</Registry /Adobe /Ordering /UCS2 /Supplement 0>> >>",
+            ),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x41, 0x00, 0x01], &mut out);
+        assert_eq!(out, "A");
+    }
+
+    #[test]
+    fn synthetic_pdf_extracts_identity_h_truetype_text() {
+        let ttf = crate::extract::sfnt::minimal_ttf(&[(0x48, 1), (0x69, 2)]);
+        let mut body = b"%PDF-1.4\n\
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n\
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj\n\
+4 0 obj <</Length 32>>\nstream\nBT /F1 12 Tf <00010002> Tj ET\nendstream\nendobj\n\
+5 0 obj <</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding/Identity-H/DescendantFonts [6 0 R]>> endobj\n\
+6 0 obj <</Type/Font/Subtype/CIDFontType2/BaseFont/Foo/FontDescriptor 7 0 R/CIDToGIDMap/Identity/DW 1000>> endobj\n\
+7 0 obj <</Type/FontDescriptor/FontName/Foo/FontFile2 8 0 R>> endobj\n"
+            .to_vec();
+        body.extend_from_slice(format!("8 0 obj <</Length {}>>\nstream\n", ttf.len()).as_bytes());
+        body.extend_from_slice(&ttf);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        let pdf = crate::pdf::test_pdf::build_xref_pdf(&body);
+        let (pages, _) = crate::extract::extract_text(&pdf, false).expect("extract");
+        assert_eq!(pages, vec!["Hi"]);
     }
 
     #[test]

@@ -1,8 +1,11 @@
-//! Parser for the subset of CMap syntax used in PDF `ToUnicode` streams.
+//! Parser for the subset of CMap syntax used in PDF `ToUnicode` streams
+//! and Type 0 `/Encoding` CMaps.
 //!
-//! Reference: Adobe Tech Note #5411 ("ToUnicode Mapping File Tutorial").
-//! We only need `beginbfchar` / `beginbfrange` plus enough of
-//! `begincodespacerange` to learn whether source codes are 1- or 2-byte.
+//! Reference: Adobe Tech Note #5411 ("ToUnicode Mapping File Tutorial")
+//! and Adobe Tech Note #5014 (CMap resources). ToUnicode needs
+//! `beginbfchar` / `beginbfrange`; an encoding CMap needs `begincidchar` /
+//! `begincidrange`. Both share `begincodespacerange` so we can learn
+//! whether source codes are 1- or 2-byte.
 
 use std::collections::HashMap;
 
@@ -28,6 +31,31 @@ impl CMap {
 
     pub fn code_width(&self) -> usize {
         self.code_width.max(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Character-code → CID map from a Type 0 `/Encoding` CMap stream.
+#[derive(Debug, Default, Clone)]
+pub struct EncodingCMap {
+    pub code_width: usize,
+    map: HashMap<u32, u32>,
+}
+
+impl EncodingCMap {
+    pub fn lookup(&self, code: u32) -> Option<u32> {
+        self.map.get(&code).copied()
+    }
+
+    pub fn code_width(&self) -> usize {
+        self.code_width.max(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
     }
 }
 
@@ -77,6 +105,109 @@ pub fn parse(data: &[u8]) -> CMap {
         }
     }
     cmap
+}
+
+/// Parse a Type 0 `/Encoding` CMap: codespace width plus `cidchar` /
+/// `cidrange`. `bfchar` / `bfrange` in the same stream are ignored here;
+/// callers that want those mappings run [`parse`] as well.
+pub fn parse_encoding(data: &[u8]) -> EncodingCMap {
+    let mut cmap = EncodingCMap {
+        code_width: 1,
+        map: HashMap::new(),
+    };
+    let tokens = tokenize(data);
+    let mut i = 0;
+    while i < tokens.len() {
+        let Token::Keyword(kw) = &tokens[i] else {
+            i += 1;
+            continue;
+        };
+        i += 1;
+        match kw.as_str() {
+            "begincodespacerange" => {
+                while in_block(&tokens, &mut i, "endcodespacerange") {
+                    let Some((lo, _)) = take_hex_pair(&tokens, &mut i) else {
+                        break;
+                    };
+                    cmap.code_width = cmap.code_width.max(lo.len());
+                }
+            }
+            "begincidchar" => {
+                while in_block(&tokens, &mut i, "endcidchar") {
+                    let Some(src) = take_hex(&tokens, &mut i) else {
+                        break;
+                    };
+                    let Some(cid) = take_cid(&tokens, &mut i) else {
+                        break;
+                    };
+                    if let Some(code) = bytes_to_u32(&src) {
+                        cmap.map.insert(code, cid);
+                    }
+                }
+            }
+            "begincidrange" => {
+                while in_block(&tokens, &mut i, "endcidrange") {
+                    if !parse_cidrange_entry(&tokens, &mut i, &mut cmap) {
+                        break;
+                    }
+                }
+            }
+            "beginnotdefchar" => {
+                while in_block(&tokens, &mut i, "endnotdefchar") {
+                    if take_hex(&tokens, &mut i).is_none() || take_cid(&tokens, &mut i).is_none() {
+                        break;
+                    }
+                }
+            }
+            "beginnotdefrange" => {
+                while in_block(&tokens, &mut i, "endnotdefrange") {
+                    if take_hex(&tokens, &mut i).is_none()
+                        || take_hex(&tokens, &mut i).is_none()
+                        || take_cid(&tokens, &mut i).is_none()
+                    {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    cmap
+}
+
+fn parse_cidrange_entry(tokens: &[Token], i: &mut usize, cmap: &mut EncodingCMap) -> bool {
+    let (Some(lo), Some(hi)) = (take_hex(tokens, i), take_hex(tokens, i)) else {
+        return false;
+    };
+    let Some(start_cid) = take_cid(tokens, i) else {
+        return false;
+    };
+    let (Some(lo_code), Some(hi_code)) = (bytes_to_u32(&lo), bytes_to_u32(&hi)) else {
+        return true;
+    };
+    let oversized = hi_code < lo_code || (hi_code as u64 - lo_code as u64) >= MAX_BFRANGE_SIZE;
+    if !oversized {
+        for (offset, code) in (lo_code..=hi_code).enumerate() {
+            cmap.map
+                .insert(code, start_cid.saturating_add(offset as u32));
+        }
+    }
+    true
+}
+
+fn take_cid(tokens: &[Token], i: &mut usize) -> Option<u32> {
+    while let Some(tok) = tokens.get(*i) {
+        match tok {
+            Token::Number(n) if *n >= 0 => {
+                let cid = *n as u32;
+                *i += 1;
+                return Some(cid);
+            }
+            Token::Keyword(_) => return None,
+            _ => *i += 1,
+        }
+    }
+    None
 }
 
 /// Are we still inside a `begin…`/`end…` block? Consumes the terminator.
@@ -214,9 +345,10 @@ fn add_to_last_u16(bytes: &mut [u8], offset: u32) {
 enum Token {
     Keyword(String),
     Hex(Vec<u8>),
+    Number(i64),
     ArrayStart,
     ArrayEnd,
-    /// Anything else we don't care about (numbers, names, strings).
+    /// Anything else we don't care about (names, strings).
     Other,
 }
 
@@ -312,6 +444,8 @@ fn tokenize(data: &[u8]) -> Vec<Token> {
                     .to_string();
                 if is_relevant_keyword(&word) {
                     out.push(Token::Keyword(word));
+                } else if let Ok(n) = word.parse::<i64>() {
+                    out.push(Token::Number(n));
                 } else {
                     out.push(Token::Other);
                 }
@@ -330,6 +464,14 @@ fn is_relevant_keyword(s: &str) -> bool {
             | "endbfchar"
             | "beginbfrange"
             | "endbfrange"
+            | "begincidchar"
+            | "endcidchar"
+            | "begincidrange"
+            | "endcidrange"
+            | "beginnotdefchar"
+            | "endnotdefchar"
+            | "beginnotdefrange"
+            | "endnotdefrange"
     )
 }
 
@@ -704,5 +846,67 @@ mod tests {
         let src = b"(outer(inner)outer) 1 beginbfchar <02> <0042> endbfchar";
         let cmap = parse(src);
         assert_eq!(cmap.lookup(0x02), Some("B"));
+    }
+
+    #[test]
+    fn parse_encoding_cidchar_and_cidrange() {
+        let src = b"\
+            1 begincodespacerange
+            <0000> <FFFF>
+            endcodespacerange
+            2 begincidchar
+            <0001> 10
+            <0002> 11
+            endcidchar
+            1 begincidrange
+            <0010> <0012> 20
+            endcidrange
+        ";
+        let cmap = parse_encoding(src);
+        assert_eq!(cmap.code_width(), 2);
+        assert_eq!(cmap.lookup(0x0001), Some(10));
+        assert_eq!(cmap.lookup(0x0002), Some(11));
+        assert_eq!(cmap.lookup(0x0010), Some(20));
+        assert_eq!(cmap.lookup(0x0011), Some(21));
+        assert_eq!(cmap.lookup(0x0012), Some(22));
+        assert!(cmap.lookup(0x0003).is_none());
+        assert!(!cmap.is_empty());
+    }
+
+    #[test]
+    fn parse_encoding_skips_notdef_and_oversized_ranges() {
+        let src = b"\
+            1 beginnotdefchar
+            <0000> 0
+            endnotdefchar
+            1 beginnotdefrange
+            <00f0> <00f2> 0
+            endnotdefrange
+            1 begincidrange
+            <0000> <FFFFFFFF> 1
+            <0005> <0005> 7
+            endcidrange
+        ";
+        let cmap = parse_encoding(src);
+        assert!(cmap.lookup(0).is_none());
+        assert_eq!(cmap.lookup(0x0005), Some(7));
+    }
+
+    #[test]
+    fn parse_encoding_unterminated_cidchar_bails() {
+        let cmap = parse_encoding(b"1 begincidchar <0001>");
+        assert!(cmap.is_empty());
+        let cmap = parse_encoding(b"1 begincidrange <0001> <0002>");
+        assert!(cmap.is_empty());
+        let cmap = parse_encoding(b"1 beginnotdefchar <0001>");
+        assert!(cmap.is_empty());
+        let cmap = parse_encoding(b"1 beginnotdefrange <0001> <0002>");
+        assert!(cmap.is_empty());
+    }
+
+    #[test]
+    fn cmap_is_empty_tracks_bf_mappings() {
+        assert!(parse(b"1 begincodespacerange <00> <ff> endcodespacerange").is_empty());
+        assert!(!parse(b"1 beginbfchar <01> <0041> endbfchar").is_empty());
     }
 }
