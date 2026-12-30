@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Composite (Type 0 / CID) fonts without a usable ToUnicode map recover text from an embedded `/Encoding` CMap, the descendant font program (TrueType `cmap` or CFF charset names), and `/CIDSystemInfo` UCS orderings. Predefined CJK CMaps remain a follow-up.
+
 ### Fixed
 
 - Wrapped lines now rejoin compounds, dates, and URLs without inserting a space after a line-end hyphen (`Density-Based`, `2025-10-20`) and without dropping a real compound hyphen when the same `foo-bar` form appears unwrapped elsewhere in the document (`inference-time`, `min-centroid`). Soft hyphenation (`hyphen-` / `ation` → `hyphenation`) is unchanged. URLs that wrap mid-token are concatenated with no space.

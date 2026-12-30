@@ -169,7 +169,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-612 Rust tests (501 library unit + 26 CLI + 33 integration + 47 end-to-end quality + 5 scorer unit tests) plus 39 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+648 Rust tests (537 library unit + 26 CLI + 33 integration + 47 end-to-end quality + 5 scorer unit tests) plus 39 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
 
 ```sh
 cargo test --all-targets --all-features
@@ -190,7 +190,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 ## Architecture
 
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
-- `src/extract/` — encodings, glyph tables, `ToUnicode` CMaps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
+- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
 - `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
 - `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
 
@@ -199,7 +199,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
-- Fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs.
+- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined CJK CMaps and collections such as Adobe-Japan1 are not loaded; those fonts still need ToUnicode.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
 
 ## Contributing & License
