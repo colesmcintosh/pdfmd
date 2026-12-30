@@ -2189,6 +2189,87 @@ fn nested_bullet_list_two_levels() {
 }
 
 #[test]
+fn hung_nested_bullet_markers_are_lists_not_tables() {
+    // LibreOffice-style hanging indent: parent marker is its own span, nested
+    // markers sit in the parent text column.
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Outline");
+        let rows = [
+            (72.0, 96.0, "\u{2022}", "Parent one", 700.0),
+            (96.0, 120.0, "\u{2022}", "Nested A", 686.0),
+            (96.0, 120.0, "\u{2022}", "Nested B", 672.0),
+            (72.0, 96.0, "\u{2022}", "Parent two", 658.0),
+        ];
+        for (mx, tx, marker, text, y) in rows {
+            p.text(Font::Regular, 10.0, mx, y, marker);
+            p.text(Font::Regular, 10.0, tx, y, text);
+        }
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_tables(&md).is_empty(),
+        "hung nested bullets became a table:\n{md}"
+    );
+    assert!(
+        md.contains("- Parent one\n  - Nested A\n  - Nested B\n- Parent two"),
+        "{md}"
+    );
+}
+
+#[test]
+fn hung_three_level_and_mixed_lists_are_not_tables() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Procedure");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "\u{2022}");
+        p.text(Font::Regular, 10.0, 96.0, 700.0, "Level one");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "-");
+        p.text(Font::Regular, 10.0, 120.0, 686.0, "Level two");
+        p.text(Font::Regular, 10.0, 120.0, 672.0, "*");
+        p.text(Font::Regular, 10.0, 144.0, 672.0, "Level three");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "1.");
+        p.text(Font::Regular, 10.0, 96.0, 658.0, "Ordered parent");
+        p.text(Font::Regular, 10.0, 96.0, 644.0, "\u{2022}");
+        p.text(Font::Regular, 10.0, 120.0, 644.0, "Bullet child");
+        p.text(Font::Regular, 10.0, 72.0, 630.0, "2.");
+        p.text(Font::Regular, 10.0, 96.0, 630.0, "Ordered sibling");
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_tables(&md).is_empty(),
+        "hung mixed nested lists became a table:\n{md}"
+    );
+    assert!(md.contains("- Level one"), "{md}");
+    assert!(md.contains("  - Level two"), "{md}");
+    assert!(md.contains("    - Level three"), "{md}");
+    assert!(md.contains("1. Ordered parent"), "{md}");
+    assert!(
+        md.contains("   - Bullet child") || md.contains("  - Bullet child"),
+        "{md}"
+    );
+    assert!(md.contains("2. Ordered sibling"), "{md}");
+}
+
+#[test]
+fn genuine_two_column_borderless_table_stays_a_table() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 10.0, 72.0, 700.0, "Model");
+        p.text(Font::Bold, 10.0, 180.0, 700.0, "Score");
+        p.text(Font::Regular, 10.0, 72.0, 686.0, "Base");
+        p.text(Font::Regular, 10.0, 180.0, 686.0, "27.3");
+        p.text(Font::Regular, 10.0, 72.0, 672.0, "Big");
+        p.text(Font::Regular, 10.0, 180.0, 672.0, "28.4");
+    });
+    let md = convert(&pdf);
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Model", "Score"]);
+    assert_eq!(
+        tables[0].rows,
+        vec![vec!["Base", "27.3"], vec!["Big", "28.4"]]
+    );
+}
+
+#[test]
 fn nested_list_three_levels_mixed_markers() {
     let pdf = single_page(|p| {
         p.text(Font::Bold, 16.0, 72.0, 740.0, "Procedure");
@@ -2891,31 +2972,27 @@ fn nested_lists_keep_item_text_in_current_layout() {
     ] {
         assert!(md.contains(needle), "missing `{needle}`:\n{md}");
     }
-    // Nested numbered items now indent. Nested bullets still become a
-    // two-column table.
+    assert!(
+        parse_tables(&md).is_empty(),
+        "nested bullets should not become a table:\n{md}"
+    );
+    assert!(
+        md.contains(
+            "- Parse the file header\n  - Check the PDF magic bytes\n  - Locate the startxref offset\n    - Fall back to a full-file object scan\n- Walk the page tree\n  - Load fonts once per document\n  - Interpret each content stream\n- Write Markdown"
+        ),
+        "{md}"
+    );
     assert!(
         md.contains(
             "1. Collect spans\n   1. Measure glyph widths\n   2. Group spans into lines\n2. Reconstruct layout"
         ),
         "{md}"
     );
-    let tables = parse_tables(&md);
-    assert_eq!(tables.len(), 1, "{md}");
-    assert_eq!(tables[0].rows.len(), 7, "{:?}", tables[0]);
-    assert_eq!(
-        parse_list_items(&md),
-        vec![
-            "Collect spans".to_string(),
-            "Measure glyph widths".to_string(),
-            "Group spans into lines".to_string(),
-            "Reconstruct layout".to_string(),
-        ],
-        "{md}"
-    );
+    let items = parse_list_items(&md);
+    assert_eq!(items.len(), 12, "items={items:?}\n{md}");
 }
 
 #[test]
-#[ignore = "nested bullets are still emitted as a table"]
 fn nested_lists_reconstruct_indented_markdown_lists() {
     let md = convert_fixture("nested-lists.pdf");
     assert!(
