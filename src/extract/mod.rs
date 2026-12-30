@@ -13,9 +13,12 @@ mod glyphs;
 mod image;
 pub(crate) mod layout;
 mod links;
+mod orient;
 mod parser;
 mod sfnt;
 pub(crate) mod structure;
+
+use orient::{normalize_rotate, PageGeom};
 
 pub(crate) use content::IMAGE_MARK;
 pub use layout::PageLayout;
@@ -453,7 +456,7 @@ fn extract_one_page(
         return PageLayout::default();
     };
     let link_rects = links::page_link_rects(doc, page_id);
-    let mut layout = content::extract_page_layout(
+    let (mut layout, map) = content::extract_page_layout(
         &content_bytes,
         &fonts,
         xobject_refs,
@@ -462,25 +465,77 @@ fn extract_one_page(
             fonts: forms.fonts,
             images: forms.images,
             link_rects: &link_rects,
+            geom: page_geometry(doc, page_id),
         },
         keep_text,
     );
-    links::attach_uri_links(doc, page_id, &mut layout);
+    links::attach_uri_links(doc, page_id, &mut layout, map);
     layout
 }
 
 /// Walk up the page tree until we find a `/Resources` dictionary.
 fn page_resources(doc: &Document<'_>, page_id: ObjectId) -> Option<Dictionary> {
+    inherited_object(doc, page_id, b"Resources").and_then(|obj| dict_from_obj(doc, obj).cloned())
+}
+
+/// First value of `key` on the page or an ancestor `/Pages` node.
+fn inherited_object<'a>(
+    doc: &'a Document<'a>,
+    page_id: ObjectId,
+    key: &[u8],
+) -> Option<&'a Object> {
     let mut current = page_id;
     for _ in 0..64 {
         let dict = doc.get_object(current).and_then(Object::as_dict)?;
-        if let Some(res) = dict.get(b"Resources") {
-            return dict_from_obj(doc, res).cloned();
+        if let Some(value) = dict.get(key) {
+            return Some(doc.deref(value));
         }
-        let parent = dict.get(b"Parent").and_then(Object::as_reference)?;
-        current = parent;
+        current = dict.get(b"Parent").and_then(Object::as_reference)?;
     }
     None
+}
+
+fn parse_box(doc: &Document<'_>, obj: &Object) -> Option<[f32; 4]> {
+    let items = obj.as_array()?;
+    if items.len() < 4 {
+        return None;
+    }
+    Some([
+        doc.deref(&items[0]).as_real()?,
+        doc.deref(&items[1]).as_real()?,
+        doc.deref(&items[2]).as_real()?,
+        doc.deref(&items[3]).as_real()?,
+    ])
+}
+
+/// `/Rotate` (inheritable, snapped to a quadrant), `/MediaBox` (inheritable),
+/// and `/CropBox` (page only; defaults to the media box).
+fn page_geometry(doc: &Document<'_>, page_id: ObjectId) -> PageGeom {
+    let mut geom = PageGeom::upright();
+    if let Some(rotate) = inherited_object(doc, page_id, b"Rotate").and_then(Object::as_real) {
+        geom.rotate = normalize_rotate(rotate);
+    }
+    if let Some(media) =
+        inherited_object(doc, page_id, b"MediaBox").and_then(|obj| parse_box(doc, obj))
+    {
+        geom.llx = media[0].min(media[2]);
+        geom.lly = media[1].min(media[3]);
+        geom.urx = media[0].max(media[2]);
+        geom.ury = media[1].max(media[3]);
+    }
+    if let Some(crop) = doc
+        .get_object(page_id)
+        .and_then(Object::as_dict)
+        .and_then(|d| d.get(b"CropBox"))
+        .map(|obj| doc.deref(obj))
+        .and_then(|obj| parse_box(doc, obj))
+    {
+        geom.llx = crop[0].min(crop[2]);
+        geom.lly = crop[1].min(crop[3]);
+        geom.urx = crop[0].max(crop[2]);
+        geom.ury = crop[1].max(crop[3]);
+    }
+    geom
 }
 
 #[cfg(test)]
@@ -1150,6 +1205,252 @@ endobj
         let mut ids: Vec<ObjectId> = filenames.keys().copied().collect();
         ids.sort_unstable();
         assert_eq!(ids, vec![ObjectId(90, 0), ObjectId(92, 0)]);
+    }
+
+    fn stream_obj(content: &str) -> String {
+        format!(
+            "<</Length {}>>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    }
+
+    fn rotated_pdf(
+        content: &str,
+        media: &str,
+        rotate: Option<&str>,
+        pages_extra: &str,
+        page_extra: &str,
+    ) -> Vec<u8> {
+        let rot = rotate
+            .map(|value| format!("/Rotate {value}"))
+            .unwrap_or_default();
+        let body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1{pages_extra}>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>{media}/Contents 4 0 R{rot}{page_extra}>> endobj
+4 0 obj {stream} endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+",
+            stream = stream_obj(content)
+        );
+        build_xref_pdf(body.as_bytes())
+    }
+
+    fn markdown_of(bytes: &[u8]) -> String {
+        crate::convert_pdf_to_markdown(bytes, &crate::ConvertOptions::default())
+            .unwrap()
+            .markdown
+    }
+
+    fn assert_three_lines(md: &str) {
+        let alpha = md.find("Alpha").expect(md);
+        let bravo = md.find("Bravo").expect(md);
+        let charlie = md.find("Charlie").expect(md);
+        assert!(alpha < bravo && bravo < charlie, "{md}");
+        assert!(md.contains("Alpha line"), "{md}");
+        assert!(md.contains("Bravo line"), "{md}");
+        assert!(md.contains("Charlie line"), "{md}");
+    }
+
+    const UPRIGHT_LINES: &str = "\
+BT /F1 12 Tf
+1 0 0 1 72 720 Tm (Alpha) Tj ( line) Tj
+1 0 0 1 72 700 Tm (Bravo) Tj ( line) Tj
+1 0 0 1 72 680 Tm (Charlie) Tj ( line) Tj
+ET";
+
+    const ROT90_LINES: &str = "\
+BT /F1 12 Tf
+0 1 -1 0 52 72 Tm (Alpha) Tj ( line) Tj
+0 1 -1 0 72 72 Tm (Bravo) Tj ( line) Tj
+0 1 -1 0 92 72 Tm (Charlie) Tj ( line) Tj
+ET";
+
+    const ROT180_LINES: &str = "\
+BT /F1 12 Tf
+-1 0 0 -1 540 72 Tm (Alpha) Tj ( line) Tj
+-1 0 0 -1 540 92 Tm (Bravo) Tj ( line) Tj
+-1 0 0 -1 540 112 Tm (Charlie) Tj ( line) Tj
+ET";
+
+    const ROT270_LINES: &str = "\
+BT /F1 12 Tf
+0 -1 1 0 560 720 Tm (Alpha) Tj ( line) Tj
+0 -1 1 0 540 720 Tm (Bravo) Tj ( line) Tj
+0 -1 1 0 520 720 Tm (Charlie) Tj ( line) Tj
+ET";
+
+    #[test]
+    fn rotated_page_dictionaries_keep_reading_order() {
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            UPRIGHT_LINES,
+            "/MediaBox[0 0 612 792]",
+            None,
+            "",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT90_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("90"),
+            "",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT180_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("180"),
+            "",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT270_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("270"),
+            "",
+            "",
+        )));
+    }
+
+    #[test]
+    fn inherited_and_normalized_rotate_keep_reading_order() {
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT90_LINES,
+            "/MediaBox[0 0 612 792]",
+            None,
+            "/Rotate 90",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT90_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("80"),
+            "",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT90_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("450"),
+            "",
+            "",
+        )));
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT270_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("-90"),
+            "",
+            "",
+        )));
+        // A leaf `/Rotate 0` wins over the parent and the text is already upright.
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            UPRIGHT_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("0"),
+            "/Rotate 90",
+            "",
+        )));
+    }
+
+    #[test]
+    fn rotated_text_matrices_and_cm_keep_reading_order() {
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            ROT90_LINES,
+            "/MediaBox[0 0 612 792]",
+            None,
+            "",
+            "",
+        )));
+        let cm = "\
+q
+0 1 -1 0 612 0 cm
+BT /F1 12 Tf
+1 0 0 1 72 560 Tm (Alpha) Tj ( line) Tj
+1 0 0 1 72 540 Tm (Bravo) Tj ( line) Tj
+1 0 0 1 72 520 Tm (Charlie) Tj ( line) Tj
+ET
+Q";
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            cm,
+            "/MediaBox[0 0 612 792]",
+            None,
+            "",
+            "",
+        )));
+        // `/Rotate` with upright user-space text still reads in content order.
+        assert_three_lines(&markdown_of(&rotated_pdf(
+            UPRIGHT_LINES,
+            "/MediaBox[0 0 612 792]",
+            Some("90"),
+            "",
+            "",
+        )));
+    }
+
+    #[test]
+    fn page_geometry_inherits_rotate_and_mediabox() {
+        let bytes = rotated_pdf(
+            UPRIGHT_LINES,
+            "",
+            None,
+            "/Rotate 90 /MediaBox[0 0 612 792]",
+            "/CropBox[10 20 600 780]",
+        );
+        let doc = Document::load(&bytes).unwrap();
+        let geom = page_geometry(&doc, doc.pages()[0]);
+        assert_eq!(geom.rotate, 90);
+        assert!((geom.llx - 10.0).abs() < 0.01);
+        assert!((geom.lly - 20.0).abs() < 0.01);
+        assert!((geom.urx - 600.0).abs() < 0.01);
+        assert!((geom.ury - 780.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn page_geometry_defaults_when_boxes_are_missing() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/Rotate 12>> endobj
+";
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        let geom = page_geometry(&doc, doc.pages()[0]);
+        assert_eq!(geom.rotate, 0);
+        assert_eq!(
+            (geom.llx, geom.lly, geom.urx, geom.ury),
+            (0.0, 0.0, 612.0, 792.0)
+        );
+        assert!(page_geometry(&doc, ObjectId(99, 0)).rotate == 0);
+    }
+
+    #[test]
+    fn page_geometry_ignores_malformed_boxes_and_rotate() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 400]/Rotate /Ninety>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/CropBox 9 9 R/Contents 4 0 R>> endobj
+4 0 obj <</Length 0>>
+stream
+endstream
+endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+";
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        let geom = page_geometry(&doc, doc.pages()[0]);
+        assert_eq!(geom.rotate, 0);
+        assert_eq!((geom.urx, geom.ury), (612.0, 792.0));
+        assert!(parse_box(&doc, &Object::Integer(1)).is_none());
+        let mut short = Dictionary::new();
+        short.insert(
+            b"MediaBox".to_vec(),
+            Object::Array(vec![Object::Integer(0), Object::Integer(0)]),
+        );
+        assert!(parse_box(&doc, short.get(b"MediaBox").unwrap()).is_none());
     }
 }
 

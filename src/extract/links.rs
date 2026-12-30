@@ -6,6 +6,7 @@
 use crate::pdf::{Dictionary, Document, Object, ObjectId};
 
 use super::layout::{PageLayout, Span, SpanKind};
+use super::orient::PageMap;
 
 const MAX_PAGE_LINKS: usize = 4_096;
 const MAX_ANNOT_DEPTH: u32 = 8;
@@ -26,10 +27,22 @@ pub(super) fn page_link_rects(doc: &Document<'_>, page_id: ObjectId) -> Vec<(f32
 }
 
 /// Tag (and split) text spans whose boxes fall inside a URI link `/Rect`.
-pub(super) fn attach_uri_links(doc: &Document<'_>, page_id: ObjectId, layout: &mut PageLayout) {
-    let links = page_uri_links(doc, page_id);
+pub(super) fn attach_uri_links(
+    doc: &Document<'_>,
+    page_id: ObjectId,
+    layout: &mut PageLayout,
+    map: PageMap,
+) {
+    let mut links = page_uri_links(doc, page_id);
     if links.is_empty() || layout.spans.is_empty() {
         return;
+    }
+    for link in &mut links {
+        let (x0, y0, x1, y1) = map.map_box(link.x0, link.y0, link.x1, link.y1);
+        link.x0 = x0;
+        link.y0 = y0;
+        link.x1 = x1;
+        link.y1 = y1;
     }
     let mut spans = Vec::with_capacity(layout.spans.len());
     for span in layout.spans.drain(..) {
