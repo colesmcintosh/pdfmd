@@ -1114,16 +1114,6 @@ pub(super) fn plain_line(line: &VLine<'_>) -> String {
     }
 }
 
-fn linked_plain_line(line: &VLine<'_>) -> String {
-    wrap_linked_runs(&line.spans, |out, _, s| {
-        if s.kind != SpanKind::Image {
-            push_span(out, s, false);
-        }
-    })
-    .trim()
-    .to_string()
-}
-
 pub(super) fn linked_cell_text(spans: &[&Span]) -> String {
     wrap_linked_runs(spans, |out, _, s| {
         if s.space_before && !out.is_empty() && !out.ends_with(' ') {

@@ -186,14 +186,19 @@ pub(crate) fn markdown_link(label: &str, dest: &str) -> String {
 
 fn markdown_link_label(label: &str) -> String {
     let mut out = String::with_capacity(label.len());
-    for c in label.chars() {
-        match c {
-            '\\' | '[' | ']' => {
-                out.push('\\');
-                out.push(c);
+    let mut chars = label.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push('\\');
+            if let Some(next) = chars.next() {
+                out.push(next);
             }
-            _ => out.push(c),
+            continue;
         }
+        if matches!(c, '[' | ']') {
+            out.push('\\');
+        }
+        out.push(c);
     }
     out
 }
@@ -286,7 +291,7 @@ fn merge_continued_links(markdown: &mut String) {
                 tail.strip_prefix('[')
                     .map(|stripped| ("", stripped, 1usize))
             };
-            let Some((gap, rest, skip)) = next else {
+            let Some((_gap, rest, skip)) = next else {
                 break;
             };
             let Some(label_end) = rest.find("](") else {
@@ -300,21 +305,7 @@ fn merge_continued_links(markdown: &mut String) {
                 break;
             }
             let next_label = &rest[..label_end];
-            let left_hyphen = out.ends_with('-') || label_extra.ends_with('-');
-            if left_hyphen && next_label.starts_with(char::is_lowercase) {
-                if label_extra.ends_with('-') {
-                    label_extra.pop();
-                } else if out.ends_with('-') {
-                    out.pop();
-                }
-            } else if !gap.is_empty()
-                && !out.ends_with(' ')
-                && !label_extra.ends_with(' ')
-                && !next_label.starts_with(' ')
-            {
-                label_extra.push(' ');
-            }
-            label_extra.push_str(next_label);
+            append_merged_label(&mut out, &mut label_extra, next_label, &src);
             end += skip + label_end + 2 + consumed2;
         }
         out.push_str(&label_extra);
@@ -324,6 +315,86 @@ fn merge_continued_links(markdown: &mut String) {
         i = end;
     }
     *markdown = out;
+}
+
+fn append_merged_label(out: &mut String, extra: &mut String, next: &str, src: &str) {
+    let left = if extra.is_empty() {
+        label_tail(out)
+    } else {
+        extra.as_str()
+    };
+    if url_label_wrap(left, next) {
+        extra.push_str(next);
+        return;
+    }
+    if left.ends_with('-') && next.starts_with(char::is_lowercase) {
+        if !keep_merged_compound(src, left, next) {
+            if extra.ends_with('-') {
+                extra.pop();
+            } else if out.ends_with('-') {
+                out.pop();
+            }
+        }
+        extra.push_str(next);
+        return;
+    }
+    if !left.is_empty() && !left.ends_with(' ') && !next.starts_with(' ') {
+        extra.push(' ');
+    }
+    extra.push_str(next);
+}
+
+fn label_tail(out: &str) -> &str {
+    out.rsplit('[').next().unwrap_or(out)
+}
+
+fn url_label_wrap(left: &str, next: &str) -> bool {
+    let left = left.trim_end();
+    let next = next.trim_start();
+    let Some(first) = next.chars().next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || matches!(first, '/' | '.' | '-' | '_' | '?' | '#')) {
+        return false;
+    }
+    let token = left.rsplit(char::is_whitespace).next().unwrap_or(left);
+    let token = token.trim_start_matches(['(', '[', '<']);
+    let url = token.to_ascii_lowercase();
+    if !(url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("http\\://")
+        || url.starts_with("https\\://")
+        || url.starts_with("www."))
+    {
+        return false;
+    }
+    url.ends_with("://")
+        || url.ends_with('/')
+        || url.ends_with('.')
+        || url.ends_with('-')
+        || url.ends_with('?')
+        || url.ends_with('&')
+        || url.ends_with('=')
+        || first == '/'
+        || first == '.'
+}
+
+fn keep_merged_compound(src: &str, left: &str, next: &str) -> bool {
+    let left = left.trim_end_matches('-');
+    let l = left
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    let r = next
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    if l.is_empty() || r.is_empty() {
+        return false;
+    }
+    let compound = format!("{l}-{r}");
+    src.to_ascii_lowercase()
+        .contains(&compound.to_ascii_lowercase())
 }
 
 fn read_link_destination(s: &str) -> Option<(&str, usize)> {
@@ -432,6 +503,14 @@ mod tests {
             markdown_link("see [docs]", "https://example.com/a b"),
             "[see \\[docs\\]](<https://example.com/a b>)"
         );
+        assert_eq!(
+            markdown_link("see \\[docs\\]", "https://example.com/a) b"),
+            "[see \\[docs\\]](<https://example.com/a) b>)"
+        );
+        assert_eq!(
+            markdown_link("docs", "https://example.com/a) b"),
+            "[docs](<https://example.com/a) b>)"
+        );
     }
 
     #[test]
@@ -444,6 +523,21 @@ mod tests {
         let mut different = String::from("[a](https://a.example) [b](https://b.example)");
         merge_continued_links(&mut different);
         assert_eq!(different, "[a](https://a.example) [b](https://b.example)");
+
+        let mut url = String::from(
+            "[https://ai.meta.](https://ai.meta.com/blog) [com/blog](https://ai.meta.com/blog)",
+        );
+        merge_continued_links(&mut url);
+        assert_eq!(url, "[https://ai.meta.com/blog](https://ai.meta.com/blog)");
+
+        let mut compound = String::from(
+            "Efficient test-time scaling [Efficient test-](https://example.com/p) [time scaling](https://example.com/p)",
+        );
+        merge_continued_links(&mut compound);
+        assert!(
+            compound.contains("[Efficient test-time scaling](https://example.com/p)"),
+            "{compound}"
+        );
     }
 
     #[test]

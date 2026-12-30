@@ -12,7 +12,7 @@ covering changes since `v0.4.1`.
 
 ### Added
 
-- `/Link` annotations with a `/URI` action are emitted as Markdown links. Painted text whose box falls inside the annotation `/Rect` becomes `[text](uri)`, including wrapped multi-line runs of the same URI. Internal `/GoTo` and `/Dest` links are skipped.
+- `/Link` annotations with a `/URI` action are emitted as Markdown links. Painted text whose box falls inside the annotation `/Rect` becomes `[text](uri)`, including wrapped multi-line runs of the same URI. Only `http`, `https`, and `mailto` destinations are kept; other or missing schemes stay plain text. Destinations use the CommonMark `<...>` escaping from image links. Internal `/GoTo` and `/Dest` links are skipped.
 
 ### Fixed
 

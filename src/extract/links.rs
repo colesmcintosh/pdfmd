@@ -103,9 +103,21 @@ fn action_uri(doc: &Document<'_>, dict: &Dictionary) -> Option<String> {
         return None;
     }
     let raw = doc.deref(action.get(b"URI")?).as_string()?;
-    let uri = pdf_text_string(raw);
-    let uri = uri.trim();
-    if uri.is_empty() || uri.bytes().any(|b| b.is_ascii_control()) {
+    allowed_markdown_uri(&pdf_text_string(raw))
+}
+
+/// Keep `http`, `https`, and `mailto` only. Hostile PDFs otherwise emit
+/// `javascript:` and similar destinations that become live links in Markdown.
+fn allowed_markdown_uri(uri: &str) -> Option<String> {
+    let uri = uri.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let uri = uri.trim_end();
+    let colon = uri.find(':')?;
+    let scheme = &uri[..colon];
+    if scheme.is_empty()
+        || !(scheme.eq_ignore_ascii_case("http")
+            || scheme.eq_ignore_ascii_case("https")
+            || scheme.eq_ignore_ascii_case("mailto"))
+    {
         return None;
     }
     Some(uri.to_string())
@@ -540,15 +552,72 @@ endobj
     fn empty_and_control_uris_are_ignored() {
         let pdf = page_with_annots(
             "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
-            "[6 0 R 7 0 R]",
-            "\
-6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI()>>>> endobj
-7 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI(https://example.com/\\001)>>>> endobj
-",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI()>>>> endobj\n",
         );
         let md = convert(&pdf);
         assert!(md.contains("Docs"), "{md}");
         assert!(!md.contains("]("), "{md}");
+    }
+
+    #[test]
+    fn disallowed_uri_schemes_stay_plain_text() {
+        for uri in [
+            "javascript:alert(1)",
+            "  JaVaScRiPt:alert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+            "example.com/relative",
+            "/abs/path",
+        ] {
+            let pdf = page_with_annots(
+                "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Click) Tj ET",
+                "[6 0 R]",
+                &format!(
+                    "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI({uri})>>>> endobj\n"
+                ),
+            );
+            let md = convert(&pdf);
+            assert!(md.contains("Click"), "{uri}: {md}");
+            assert!(!md.contains("]("), "{uri}: {md}");
+        }
+    }
+
+    #[test]
+    fn allowed_schemes_and_destination_escaping() {
+        let https = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI(  HTTPS://example.com/a\\) b)>>>> endobj\n",
+        );
+        let md = convert(&https);
+        assert!(md.contains("[Docs](<HTTPS://example.com/a) b>)"), "{md}");
+
+        let mail = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Mail) Tj ET",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI(mailto:a@example.com)>>>> endobj\n",
+        );
+        let md = convert(&mail);
+        assert!(md.contains("[Mail](mailto:a@example.com)"), "{md}");
+    }
+
+    #[test]
+    fn allowed_markdown_uri_trims_and_filters_schemes() {
+        assert_eq!(
+            allowed_markdown_uri("  https://example.com").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            allowed_markdown_uri("MAILTO:a@example.com").as_deref(),
+            Some("MAILTO:a@example.com")
+        );
+        assert!(allowed_markdown_uri("javascript:alert(1)").is_none());
+        assert!(allowed_markdown_uri("  JaVaScRiPt:alert(1)").is_none());
+        assert!(allowed_markdown_uri("data:text/plain,x").is_none());
+        assert!(allowed_markdown_uri("file:///tmp/x").is_none());
+        assert!(allowed_markdown_uri("example.com/x").is_none());
+        assert!(allowed_markdown_uri("").is_none());
     }
 
     #[test]
