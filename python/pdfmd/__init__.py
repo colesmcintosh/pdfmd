@@ -70,25 +70,30 @@ class ConvertResult:
 
     ``empty_pages`` is the 1-based list of pages that yielded no text
     (typical of a scan). Those pages add no text to ``markdown``. An
-    image link is still present when ``image_dir`` was set.
+    image link is still present when ``image_dir`` was set. Numbers are
+    original document pages even when ``pages`` skipped others.
+    ``page_count`` is the document's total page count.
     """
 
-    __slots__ = ("markdown", "images", "empty_pages")
+    __slots__ = ("markdown", "images", "empty_pages", "page_count")
 
     def __init__(
         self,
         markdown: str,
         images: List[Image],
         empty_pages: Optional[List[int]] = None,
+        page_count: int = 0,
     ) -> None:
         self.markdown = markdown
         self.images = images
         self.empty_pages = list(empty_pages or [])
+        self.page_count = page_count
 
     def __repr__(self) -> str:
         return (
             f"ConvertResult({len(self.markdown)} chars, "
-            f"{len(self.images)} images, {len(self.empty_pages)} empty pages)"
+            f"{len(self.images)} images, {len(self.empty_pages)} empty pages, "
+            f"{self.page_count} pages)"
         )
 
     def write_images(self, directory: StrPath) -> List[Path]:
@@ -121,14 +126,18 @@ def convert(
     *,
     page_breaks: bool = False,
     image_dir: Optional[str] = None,
+    pages: Optional[str] = None,
 ) -> ConvertResult:
     """Convert the bytes of a PDF into Markdown.
 
     ``page_breaks`` inserts a ``---`` rule between pages. ``image_dir`` is
     the directory name embedded in ``![](dir/img-NNN.ext)`` links, wrapped as
     ``![](<dir/img-NNN.ext>)`` when CommonMark cannot parse the path bare;
-    when it is ``None`` images are ignored entirely. ``empty_pages`` on the
-    result lists 1-based pages that had no text layer.
+    when it is ``None`` images are ignored entirely. ``pages`` is a 1-based
+    selection such as ``3``, ``3-5``, ``7-``, or ``1,3-5``; ``None`` converts
+    every page. Out-of-range pages raise :class:`PdfError`. ``empty_pages``
+    on the result lists original 1-based pages that had no text layer.
+    ``page_count`` is the document total, including skipped pages.
     """
     # `bytes(...)` is a no-op for bytes input, and the cast below hands the
     # pointer over without a second copy of what may be a large file.
@@ -136,10 +145,13 @@ def convert(
     lib = _binding.library()
 
     encoded_dir = image_dir.encode("utf-8") if image_dir is not None else None
+    encoded_pages = pages.encode("utf-8") if pages is not None else None
     buffer = ctypes.cast(ctypes.c_char_p(raw), ctypes.POINTER(ctypes.c_ubyte))
-    result = lib.pdfmd_convert(buffer, len(raw), page_breaks, encoded_dir)
+    result = lib.pdfmd_convert_ex(
+        buffer, len(raw), page_breaks, encoded_dir, encoded_pages
+    )
     if not result:
-        raise PdfError("pdfmd_convert returned no result")
+        raise PdfError("pdfmd_convert_ex returned no result")
 
     try:
         payload = result.contents
@@ -155,10 +167,11 @@ def convert(
             for image in _image_views(payload)
         ]
         empty_pages = _empty_pages(payload)
+        page_count = int(payload.page_count)
     finally:
         lib.pdfmd_result_free(result)
 
-    return ConvertResult(markdown, images, empty_pages)
+    return ConvertResult(markdown, images, empty_pages, page_count)
 
 
 def _image_views(payload: "_binding.PdfmdResult") -> Iterator["_binding.PdfmdImage"]:
@@ -178,10 +191,14 @@ def convert_file(
     *,
     page_breaks: bool = False,
     image_dir: Optional[str] = None,
+    pages: Optional[str] = None,
 ) -> ConvertResult:
     """Read a PDF from disk and convert it. See :func:`convert`."""
     return convert(
-        Path(path).read_bytes(), page_breaks=page_breaks, image_dir=image_dir
+        Path(path).read_bytes(),
+        page_breaks=page_breaks,
+        image_dir=image_dir,
+        pages=pages,
     )
 
 
@@ -190,6 +207,7 @@ def convert_many(
     *,
     page_breaks: bool = False,
     image_dir: Optional[str] = None,
+    pages: Optional[str] = None,
     workers: Optional[int] = None,
 ) -> List[ConvertResult]:
     """Convert several PDFs at once, returning results in input order.
@@ -216,8 +234,12 @@ def convert_many(
 
     def one(source: Source) -> ConvertResult:
         if isinstance(source, (bytes, bytearray, memoryview)):
-            return convert(source, page_breaks=page_breaks, image_dir=image_dir)
-        return convert_file(source, page_breaks=page_breaks, image_dir=image_dir)
+            return convert(
+                source, page_breaks=page_breaks, image_dir=image_dir, pages=pages
+            )
+        return convert_file(
+            source, page_breaks=page_breaks, image_dir=image_dir, pages=pages
+        )
 
     count = min(len(items), workers or (os.cpu_count() or 1))
     if count == 1:

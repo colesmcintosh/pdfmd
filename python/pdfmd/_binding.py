@@ -40,6 +40,7 @@ class PdfmdResult(ctypes.Structure):
         ("owner", ctypes.c_void_p),
         ("empty_pages", ctypes.POINTER(ctypes.c_size_t)),
         ("empty_page_count", ctypes.c_size_t),
+        ("page_count", ctypes.c_size_t),
     ]
 
 
@@ -92,6 +93,14 @@ def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.c_char_p,
     ]
     lib.pdfmd_convert.restype = ctypes.POINTER(PdfmdResult)
+    lib.pdfmd_convert_ex.argtypes = [
+        ctypes.POINTER(ctypes.c_ubyte),
+        ctypes.c_size_t,
+        ctypes.c_bool,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+    ]
+    lib.pdfmd_convert_ex.restype = ctypes.POINTER(PdfmdResult)
     lib.pdfmd_result_free.argtypes = [ctypes.POINTER(PdfmdResult)]
     lib.pdfmd_result_free.restype = None
     return lib

@@ -2053,6 +2053,7 @@ fn running_headers_and_footers_stripped_across_multipage_doc() {
         &ConvertOptions {
             include_page_breaks: true,
             image_dir: None,
+            pages: None,
         },
     )
     .expect("convert");

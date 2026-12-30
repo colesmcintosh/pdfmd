@@ -68,22 +68,41 @@ struct PreparedForms<'a, 'fonts> {
     images: &'a ImageFilenames<'a>,
 }
 
+/// Layouts, original 0-based page indices, images, roles, and total page count.
+pub(crate) struct ExtractedDocument {
+    pub(crate) layouts: Vec<PageLayout>,
+    pub(crate) page_indices: Vec<usize>,
+    pub(crate) images: Vec<ExtractedImage>,
+    pub(crate) roles: RoleMap,
+    pub(crate) page_count: usize,
+}
+
 /// Extract positioned page layouts plus the tagged-PDF role map used by
 /// layout-aware markdown formatting.
 pub(crate) fn extract_document(
     pdf_bytes: &[u8],
     extract_images: bool,
-) -> Result<(Vec<PageLayout>, Vec<ExtractedImage>, RoleMap), PdfError> {
-    extract_document_inner(pdf_bytes, extract_images, false)
+    pages: Option<&str>,
+) -> Result<ExtractedDocument, PdfError> {
+    extract_document_inner(pdf_bytes, extract_images, false, pages)
 }
 
 fn extract_document_inner(
     pdf_bytes: &[u8],
     extract_images: bool,
     keep_text: bool,
-) -> Result<(Vec<PageLayout>, Vec<ExtractedImage>, RoleMap), PdfError> {
+    page_spec: Option<&str>,
+) -> Result<ExtractedDocument, PdfError> {
     let doc = Document::load(pdf_bytes)?;
-    let pages: Vec<ObjectId> = doc.pages().to_vec();
+    let all_pages = doc.pages();
+    let page_count = all_pages.len();
+    // Resolve the selection before walking resources so unselected pages
+    // never enter font parsing, form collection, or content extraction.
+    let page_indices = match page_spec {
+        None => (0..page_count).collect(),
+        Some(spec) => crate::pages::parse_page_selection(spec, page_count)?,
+    };
+    let pages: Vec<ObjectId> = page_indices.iter().map(|&i| all_pages[i]).collect();
 
     let resources: Vec<Option<Dictionary>> = pages
         .iter()
@@ -191,7 +210,13 @@ fn extract_document_inner(
         });
     let roles = structure::role_map(&doc);
 
-    Ok((page_layouts, images, roles))
+    Ok(ExtractedDocument {
+        layouts: page_layouts,
+        page_indices,
+        images,
+        roles,
+        page_count,
+    })
 }
 
 /// Extract the textual content of a PDF document. Pages are returned as
@@ -201,8 +226,11 @@ pub fn extract_text(
     pdf_bytes: &[u8],
     extract_images: bool,
 ) -> Result<(Vec<String>, Vec<ExtractedImage>), PdfError> {
-    let (pages, images, _) = extract_document_inner(pdf_bytes, extract_images, true)?;
-    Ok((pages.into_iter().map(|p| p.text).collect(), images))
+    let extracted = extract_document_inner(pdf_bytes, extract_images, true, None)?;
+    Ok((
+        extracted.layouts.into_iter().map(|p| p.text).collect(),
+        extracted.images,
+    ))
 }
 
 /// Walk the XObject resource graph and prepare every reachable Form. The
@@ -433,6 +461,42 @@ mod tests {
     #[test]
     fn extract_text_propagates_document_load_error() {
         assert!(extract_text(b"not a pdf", false).is_err());
+    }
+
+    #[test]
+    fn extract_document_skips_unselected_pages() {
+        let page = |text: &str, content_id: u32| {
+            let content = format!("BT /F1 12 Tf ({text}) Tj ET");
+            format!(
+                "{content_id} 0 obj <</Length {}>>\nstream\n{content}\nendstream\nendobj\n",
+                content.len()
+            )
+        };
+        let mut body = String::from(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 6 0 R>> endobj
+4 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+",
+        );
+        body.push_str(&page("Alpha", 6));
+        body.push_str(&page("Bravo", 7));
+        let bytes = build_xref_pdf(body.as_bytes());
+
+        let extracted = extract_document(&bytes, false, Some("2")).unwrap();
+        assert_eq!(extracted.page_count, 2);
+        assert_eq!(extracted.page_indices, vec![1]);
+        assert_eq!(extracted.layouts.len(), 1);
+        let text: String = extracted.layouts[0]
+            .spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect();
+        assert!(text.contains("Bravo"), "{text}");
+        assert!(!text.contains("Alpha"), "{text}");
     }
 
     #[test]

@@ -50,6 +50,35 @@ fn converts_the_bundled_reference_pdf() {
     assert!(!out.markdown.is_empty());
     assert!(out.markdown.contains("INTRODUCTION") || out.markdown.contains("Introduction"));
     assert!(out.markdown.ends_with('\n'));
+    assert!(out.page_count > 0);
+}
+
+#[test]
+fn converts_a_page_selection_and_keeps_original_empty_pages() {
+    let bytes = text_then_blank_pdf();
+    let selected = pdfmd::convert_pdf_to_markdown(
+        &bytes,
+        &pdfmd::ConvertOptions {
+            pages: Some("2-"),
+            ..pdfmd::ConvertOptions::default()
+        },
+    )
+    .expect("convert");
+    assert!(selected.markdown.trim().is_empty());
+    assert_eq!(selected.empty_pages, vec![2, 3]);
+    assert_eq!(selected.page_count, 3);
+
+    let err = match pdfmd::convert_pdf_to_markdown(
+        &bytes,
+        &pdfmd::ConvertOptions {
+            pages: Some("9"),
+            ..pdfmd::ConvertOptions::default()
+        },
+    ) {
+        Ok(_) => panic!("expected out-of-range error"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("out of range"), "{err}");
 }
 
 #[test]
@@ -60,6 +89,7 @@ fn page_breaks_insert_horizontal_rules() {
         &pdfmd::ConvertOptions {
             include_page_breaks: true,
             image_dir: None,
+            pages: None,
         },
     )
     .expect("convert");
@@ -77,6 +107,7 @@ fn extract_images_returns_pass_through_payloads() {
         &pdfmd::ConvertOptions {
             include_page_breaks: false,
             image_dir: Some("figs"),
+            pages: None,
         },
     )
     .expect("convert");
@@ -316,7 +347,39 @@ fn cli_help_exits_clean() {
     assert!(help.contains("USAGE"));
     assert!(help.contains("JPEG 2000"));
     assert!(help.contains("PNG"));
+    assert!(help.contains("--pages"));
     assert_cli_ok(["-h".into()]);
+}
+
+#[test]
+fn cli_pages_selects_a_subset_and_rejects_out_of_range() {
+    let tmp = tempdir();
+    let input = tmp.join("mixed.pdf");
+    std::fs::write(&input, text_then_blank_pdf()).unwrap();
+
+    let selected = assert_cli_ok([input.clone().into(), "--pages".into(), "1".into()]);
+    assert!(selected.contains("Hello"));
+
+    let equals = assert_cli_ok([input.clone().into(), "--pages=1,3".into()]);
+    assert!(equals.contains("Hello"));
+
+    let output = run_cli([input.clone().into(), "--pages".into(), "2-3".into()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: no text extracted from pages 2-3"),
+        "{stderr}"
+    );
+
+    assert_cli_error([input.into(), "--pages".into(), "9".into()], "out of range");
+    assert_cli_error(
+        [reference_pdf().into(), "--pages".into()],
+        "missing value for --pages",
+    );
 }
 
 #[test]
