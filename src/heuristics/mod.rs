@@ -1280,7 +1280,7 @@ mod tests {
             sp("see https://ai.meta.", 50.0, 728.0, 12.0),
             sp("com/blog/meta-llama-3-1/.", 50.0, 714.0, 12.0),
         ]);
-        assert_eq!(md, "see https\\://ai.meta.com/blog/meta-llama-3-1/.");
+        assert_eq!(md, "see https://ai.meta.com/blog/meta-llama-3-1/.");
 
         let md = page_of(vec![
             sp("see https://", 50.0, 728.0, 12.0),
@@ -1291,7 +1291,7 @@ mod tests {
                 12.0,
             ),
         ]);
-        assert_eq!(md, "see https\\://huggingface.co/mistralai/Mistral-7B-v0.1.");
+        assert_eq!(md, "see https://huggingface.co/mistralai/Mistral-7B-v0.1.");
 
         let md = page_of(vec![
             sp("see https://huggingface.co/meta-llama/", 50.0, 728.0, 12.0),
@@ -1299,7 +1299,7 @@ mod tests {
         ]);
         assert_eq!(
             md,
-            "see https\\://huggingface.co/meta-llama/Llama-3.3-70B-Instruct."
+            "see https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct."
         );
     }
 
@@ -1309,7 +1309,7 @@ mod tests {
             sp("see https://example.com/foo", 50.0, 700.0, 12.0),
             sp("Accessed later.", 50.0, 686.0, 12.0),
         ]);
-        assert_eq!(md, "see https\\://example.com/foo Accessed later.");
+        assert_eq!(md, "see https://example.com/foo Accessed later.");
     }
 
     #[test]
