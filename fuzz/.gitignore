@@ -9,3 +9,9 @@ corpus/**
 !corpus/convert/seed-*
 !corpus/convert_images/
 !corpus/convert_images/seed-*
+!corpus/sfnt/
+!corpus/sfnt/seed-*
+!corpus/cff/
+!corpus/cff/seed-*
+!corpus/cmap/
+!corpus/cmap/seed-*

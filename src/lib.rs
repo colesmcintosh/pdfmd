@@ -40,6 +40,10 @@ mod pages;
 mod pdf;
 mod util;
 
+#[cfg(feature = "fuzzing")]
+pub use extract::fuzz_api;
+
+use pdf::PdfError;
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
 pub use pdf::PdfError;

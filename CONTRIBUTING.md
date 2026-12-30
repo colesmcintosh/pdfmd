@@ -23,12 +23,19 @@ anything to `[dependencies]`. Nightly Rust and `cargo-fuzz` are required:
 rustup toolchain install nightly
 cargo +nightly install cargo-fuzz
 cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
-cargo +nightly fuzz run convert_images -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+# Image extraction of `sample.pdf` writes tens of megabytes of PNG, and ASan
+# makes that several seconds, so this target needs a longer timeout.
+cargo +nightly fuzz run convert_images -- -max_len=65536 -timeout=30 -rss_limit_mb=2048
+cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cff -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cmap -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
 ```
 
 `convert` feeds arbitrary bytes to `convert_pdf_to_markdown` with default
 options. `convert_images` does the same with page breaks and image
-extraction enabled. Seed files live in `fuzz/corpus/<target>/` and include
+extraction enabled. `sfnt`, `cff`, and `cmap` call the TrueType/OpenType
+`cmap` reader, the CFF charset parser, and the ToUnicode / Encoding CMap
+parsers on raw bytes. Seed files live in `fuzz/corpus/<target>/` and include
 `tests/fixtures/sample.pdf` plus a few small hand-built inputs. libFuzzer
 writes newly discovered cases next to those seeds; only files named
 `seed-*` are committed.

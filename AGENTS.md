@@ -60,6 +60,7 @@ cargo run --release --bin profile --features dev-harness
 cargo build --release && \
   python -m unittest discover -s python/tests # Python bindings
 cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5
+cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5
 ```
 
 Run `fmt`, `clippy`, `test --all-targets --all-features`, `test --doc`,
@@ -90,8 +91,9 @@ docs.rs surface complete.
   introduce a second.
 - **Fuzz crate stays isolated.** `fuzz/` is its own cargo-fuzz workspace.
   Do not add it to a root `[workspace]`, do not list `libfuzzer-sys` on
-  the library, and keep `fuzz/**` in `Cargo.toml` `exclude`. How to run
-  it is in `CONTRIBUTING.md`.
+  the library, and keep `fuzz/**` in `Cargo.toml` `exclude`. The library
+  `fuzzing` feature only exposes parser entry points for those targets
+  and stays off by default. How to run it is in `CONTRIBUTING.md`.
 
 ## Hot-path discipline
 
