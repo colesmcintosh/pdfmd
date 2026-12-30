@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::pdf::{Dictionary, Document, Object, ObjectId, PdfError};
 
+mod cff;
 mod cmap;
 mod content;
 mod encoding;
@@ -12,6 +13,7 @@ mod glyphs;
 mod image;
 pub(crate) mod layout;
 mod parser;
+mod sfnt;
 pub(crate) mod structure;
 
 pub(crate) use content::IMAGE_MARK;
