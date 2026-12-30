@@ -18,8 +18,43 @@ use png::{encode_indexed_png, encode_png};
 ///
 /// `filename` is `img-NNN.ext` (`jpg`, `jp2`, or `png`). The caller writes
 /// `bytes` to `image_dir/filename`; the Markdown already references that path.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 4 0 R>>>>/MediaBox[0 0 200 200]/Contents 5 0 R>> endobj
+/// # 4 0 obj <</Type/XObject/Subtype/Image/Filter/DCTDecode/Length 3>>
+/// # stream
+/// # JPG
+/// # endstream
+/// # endobj
+/// # 5 0 obj <</Length 7>>
+/// # stream
+/// # /Im1 Do
+/// # endstream
+/// # endobj
+/// # ";
+/// let result = convert_pdf_to_markdown(
+///     pdf_bytes,
+///     &ConvertOptions {
+///         image_dir: Some("figs"),
+///         ..ConvertOptions::default()
+///     },
+/// )?;
+/// let image = &result.images[0];
+/// assert_eq!(image.filename, "img-001.jpg");
+/// assert_eq!(image.bytes, b"JPG");
+/// assert!(result.markdown.contains("![](figs/img-001.jpg)"));
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
 pub struct ExtractedImage {
+    /// File name to write under [`crate::ConvertOptions::image_dir`], such as
+    /// `img-001.jpg`.
     pub filename: String,
+    /// Encoded image bytes (`jpg`, `jp2`, or `png`).
     pub bytes: Vec<u8>,
 }
 

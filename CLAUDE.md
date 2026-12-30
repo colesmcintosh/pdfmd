@@ -30,6 +30,8 @@ features. Do not `#[allow]` warnings that CI will reject.
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets --all-features
+cargo test --doc --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
 ```
 
 If you touched `src/pdf/deflate.rs`, `src/extract/parser.rs`,

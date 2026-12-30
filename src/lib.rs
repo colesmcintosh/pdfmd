@@ -1,3 +1,5 @@
+#![warn(missing_docs)]
+
 //! Convert PDF documents into Markdown with zero runtime dependencies.
 //!
 //! The crate owns the path from bytes to Markdown: xref and object streams,
@@ -7,18 +9,28 @@
 //! [`Error`].
 //!
 //! [`ffi`] exposes the same conversion over a C ABI; the `python/` package
-//! binds it with `ctypes`.
+//! binds it with `ctypes`. Call [`convert_pdf_to_markdown`] with the PDF
+//! bytes; the CLI and Python bindings read files and URLs themselves.
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```
 //! use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
 //!
-//! # fn convert(pdf_bytes: &[u8]) -> pdfmd::Result<()> {
+//! # let pdf_bytes = b"%PDF-1.4
+//! # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+//! # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+//! # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+//! # 4 0 obj <</Length 26>>
+//! # stream
+//! # BT /F1 12 Tf (Hello) Tj ET
+//! # endstream
+//! # endobj
+//! # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+//! # ";
 //! let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
-//! print!("{}", result.markdown);
-//! # Ok(())
-//! # }
+//! assert!(result.markdown.contains("Hello"));
+//! # Ok::<(), pdfmd::Error>(())
 //! ```
 
 mod extract;
@@ -28,14 +40,44 @@ mod pages;
 mod pdf;
 mod util;
 
-use pdf::PdfError;
-
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
+pub use pdf::PdfError;
 
 use heuristics::format_pages_with_indices;
 
 /// Options controlling a PDF → Markdown conversion.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 6 0 R>> endobj
+/// # 4 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 7 0 R>> endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # 6 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 7 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (World) Tj ET
+/// # endstream
+/// # endobj
+/// # ";
+/// let opts = ConvertOptions {
+///     include_page_breaks: true,
+///     pages: Some("1,2"),
+///     ..ConvertOptions::default()
+/// };
+/// let result = convert_pdf_to_markdown(pdf_bytes, &opts)?;
+/// assert!(result.markdown.contains("---"));
+/// assert_eq!(result.page_count, 2);
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
 #[derive(Default, Clone, Copy)]
 pub struct ConvertOptions<'a> {
     /// Insert a `---` horizontal rule between pages.
@@ -59,7 +101,31 @@ pub struct ConvertOptions<'a> {
 }
 
 /// Result of a PDF → Markdown conversion.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 6 0 R>> endobj
+/// # 4 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 200 200]>> endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # 6 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # ";
+/// let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
+/// assert!(result.markdown.contains("Hello"));
+/// assert_eq!(result.page_count, 2);
+/// assert_eq!(result.empty_pages, vec![2]);
+/// assert!(result.images.is_empty());
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
 pub struct ConvertResult {
+    /// Reconstructed Markdown, always ending in a newline.
     pub markdown: String,
     /// Images extracted alongside the markdown. Empty when
     /// [`ConvertOptions::image_dir`] is `None`. The caller is responsible
@@ -81,6 +147,40 @@ pub struct ConvertResult {
 }
 
 /// Top-level error returned from [`convert_pdf_to_markdown`].
+///
+/// This is [`PdfError`]. Match on the variants to distinguish a non-PDF
+/// input, encryption, a bad page selection, and parse failures.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions, Error};
+///
+/// let err = convert_pdf_to_markdown(b"not a pdf", &ConvertOptions::default())
+///     .err()
+///     .expect("non-PDF input");
+/// assert!(matches!(err, Error::NotPdf));
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+/// # 4 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # ";
+/// let err = convert_pdf_to_markdown(
+///     pdf_bytes,
+///     &ConvertOptions {
+///         pages: Some("9"),
+///         ..ConvertOptions::default()
+///     },
+/// )
+/// .err()
+/// .expect("page 9 is outside a one-page document");
+/// assert!(matches!(err, Error::InvalidPages(_)));
+/// ```
 pub type Error = PdfError;
 /// Convenience alias used throughout the public API.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -95,6 +195,33 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// listed in [`ConvertResult::empty_pages`] and contribute no text.
 /// [`ConvertOptions::pages`] limits conversion to a 1-based selection;
 /// [`ConvertResult::page_count`] is still the document's total page count.
+/// Pass the PDF bytes; the CLI and Python `convert_file` read paths for you.
+///
+/// ```
+/// use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
+///
+/// # let pdf_bytes = b"%PDF-1.4
+/// # 1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+/// # 2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+/// # 3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+/// # 4 0 obj <</Length 26>>
+/// # stream
+/// # BT /F1 12 Tf (Hello) Tj ET
+/// # endstream
+/// # endobj
+/// # 5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+/// # ";
+/// let result = convert_pdf_to_markdown(pdf_bytes, &ConvertOptions::default())?;
+/// assert_eq!(result.markdown, "# Hello\n");
+/// # Ok::<(), pdfmd::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`Error::NotPdf`] when the bytes are not a PDF,
+/// [`Error::Encrypted`] for encrypted files, [`Error::InvalidPages`] for a
+/// bad [`ConvertOptions::pages`] spec, and the parse variants when the
+/// document cannot be read even after xref repair.
 pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Result<ConvertResult> {
     let extracted = extract_document(pdf_bytes, opts.image_dir.is_some(), opts.pages)?;
 

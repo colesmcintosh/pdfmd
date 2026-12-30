@@ -2,8 +2,8 @@
 
 Development commands, layout, and review rules live in [AGENTS.md](AGENTS.md).
 `[dependencies]` stays empty, the MSRV is Rust 1.70, and every change
-keeps `cargo fmt`, `cargo clippy`, and `cargo test` green. The CI
-commands are in [AGENTS.md](AGENTS.md).
+keeps `cargo fmt`, `cargo clippy`, `cargo test`, and `cargo doc` green.
+The CI commands are in [AGENTS.md](AGENTS.md).
 
 `profile`, `opendataloader`, and `quality` are dev harnesses behind the
 `dev-harness` feature, so `cargo install` does not put them on `PATH`:
@@ -28,6 +28,8 @@ cargo run --release --bin quality --features dev-harness -- audit tests/fixtures
    cargo fmt --all --check
    cargo clippy --all-targets --all-features -- -D warnings
    cargo test --all-targets --all-features
+   cargo test --doc --all-features
+   RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
    ```
 
 4. `profile`, `quality`, and `opendataloader` are development harnesses and require
