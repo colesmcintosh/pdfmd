@@ -950,9 +950,10 @@ fn merge_span(
         || last.mono != state.mono
         || last.mcid != mcid
         || (last.y - y).abs() > font_size * 0.35
-        // Keep a smaller shifted run separate on both entry and return.
+        // TeX subscript drop is ~0.15 em; rounding lands some runs just under
+        // that, so split a size change once the baseline has clearly moved.
         || (last.font_size.min(font_size) <= 0.85 * last.font_size.max(font_size)
-            && (last.y - y).abs() >= 0.15 * last.font_size.max(font_size))
+            && (last.y - y).abs() >= 0.10 * last.font_size.max(font_size))
     {
         return false;
     }
@@ -1855,5 +1856,28 @@ ET
         );
         assert_eq!(layout.spans[0].text, "Hi");
         assert_eq!(layout.spans[0].mcid, Some(3));
+    }
+
+    #[test]
+    fn tex_subscript_drop_stays_a_separate_span() {
+        // sample.pdf drops TeX subscripts by 1.636 on 10.91 pt type, which
+        // rounding can place just under 0.15 em.
+        let layout = measured_layout(
+            b"BT /F1 10.91 Tf 1 0 0 1 50 700 Tm (LLM) Tj \
+              /F1 7.97 Tf 1 0 0 1 66.365 698.364 Tm (gen) Tj \
+              /F1 10.91 Tf 1 0 0 1 80 700 Tm (,) Tj ET",
+        );
+        let texts: Vec<&str> = layout.spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["LLM", "gen", ","], "{:?}", layout.spans);
+    }
+
+    #[test]
+    fn smaller_type_on_the_same_baseline_still_merges() {
+        let layout = measured_layout(
+            b"BT /F1 12 Tf 1 0 0 1 50 700 Tm (10) Tj \
+              /F1 8 Tf 1 0 0 1 62 700 Tm (20) Tj ET",
+        );
+        assert_eq!(layout.spans.len(), 1, "{:?}", layout.spans);
+        assert_eq!(layout.spans[0].text, "1020");
     }
 }
