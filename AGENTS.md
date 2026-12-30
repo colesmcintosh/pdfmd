@@ -145,7 +145,8 @@ Faster without a crate beats cleaner with a crate.
   corruption. Tokenizers must always advance — a stray `)`/`{`/`}` once
   hung the content and CMap lexers.
 - Image XObject extraction is pass-through for JPEG / JPEG 2000, plus
-  PNG encoding for decoded 8-bit rasters. The content extractor emits
+  PNG encoding for decoded rasters (Gray/RGB/CMYK, `/Indexed`, 1–16 bit,
+  `/ImageMask`). The content extractor emits
   `\u{0001}filename\u{0001}` sentinels at paint position;
   `lib::rewrite_image_marks` rewrites them into `![](dir/filename)`,
   wrapping the destination as `![](<dir/filename>)` when CommonMark

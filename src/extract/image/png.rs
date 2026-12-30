@@ -1,22 +1,53 @@
-//! Minimal PNG encoder for decoded 8-bit raster image XObjects.
+//! Minimal PNG encoder for decoded raster image XObjects.
 
 pub(super) fn encode_png(width: usize, height: usize, color_type: u8, pixels: &[u8]) -> Vec<u8> {
-    let channels = if color_type == 0 { 1 } else { 3 };
-    let row_len = width * channels;
-    let scanline_len = height * (row_len + 1);
-    let mut out = Vec::with_capacity(scanline_len + 128);
+    encode_png_with_depth(width, height, 8, color_type, pixels, None)
+}
+
+pub(super) fn encode_indexed_png(
+    width: usize,
+    height: usize,
+    bit_depth: u8,
+    indices: &[u8],
+    palette: &[u8],
+) -> Vec<u8> {
+    encode_png_with_depth(width, height, bit_depth, 3, indices, Some(palette))
+}
+
+fn encode_png_with_depth(
+    width: usize,
+    height: usize,
+    bit_depth: u8,
+    color_type: u8,
+    pixels: &[u8],
+    palette: Option<&[u8]>,
+) -> Vec<u8> {
+    let row_len = png_row_len(width, bit_depth, color_type);
+    let scanline_len = height.saturating_mul(row_len.saturating_add(1));
+    let mut out = Vec::with_capacity(scanline_len + 128 + palette.map_or(0, |p| p.len() + 12));
     let crc_table = crc32_table();
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&(width as u32).to_be_bytes());
     ihdr.extend_from_slice(&(height as u32).to_be_bytes());
-    ihdr.push(8); // bit depth
+    ihdr.push(bit_depth);
     ihdr.push(color_type);
     ihdr.extend_from_slice(&[0, 0, 0]); // compression, filter, interlace
     write_png_chunk(&mut out, b"IHDR", &ihdr, &crc_table);
+    if let Some(plte) = palette {
+        write_png_chunk(&mut out, b"PLTE", plte, &crc_table);
+    }
     write_png_idat(&mut out, row_len, height, pixels, &crc_table);
     write_png_chunk(&mut out, b"IEND", &[], &crc_table);
     out
+}
+
+fn png_row_len(width: usize, bit_depth: u8, color_type: u8) -> usize {
+    let bits_per_pixel = match color_type {
+        2 => 3 * bit_depth as usize,
+        _ => bit_depth as usize,
+    };
+    (width.saturating_mul(bits_per_pixel).saturating_add(7)) / 8
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8], table: &[u32; 256]) {
