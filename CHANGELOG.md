@@ -18,6 +18,7 @@ covering changes since `v0.4.1`.
 
 ### Fixed
 
+- Damaged cross-reference data no longer drops objects or panics. A wrong `startxref`, xref offsets that are off by a few bytes, a truncated trailer, and a broken `/Prev` chain fall back to scanning the file for `N G obj` headers and the last trailer. Hybrid-reference files now read the companion `/XRefStm` stream so objects stored only there are found. A `startxref` that does not fit in memory returns `PdfError`.
 - Nested bullet lists whose markers sit in a hanging indent are reconstructed as nested Markdown lists. Borderless-table detection no longer treats those aligned marker/text columns as a GFM table. Nested numbered lists were already indented; genuine two-column borderless tables are unchanged.
 - Wrapped lines now rejoin compounds, dates, and URLs without inserting a space after a line-end hyphen (`Density-Based`, `2025-10-20`) and without dropping a real compound hyphen when the same `foo-bar` form appears unwrapped elsewhere in the document (`inference-time`, `min-centroid`). Soft hyphenation (`hyphen-` / `ation` → `hyphenation`) is unchanged. URLs that wrap mid-token are concatenated with no space.
 - Image links now emit a valid CommonMark destination when `--extract-images` / `image_dir` contains spaces or other characters that cannot appear in a bare destination. Paths that were already valid stay unchanged, so `![](figs/img-001.png)` does not churn. The library, CLI, C ABI, and Python bindings share this rewrite. ([#83](https://github.com/colesmcintosh/pdfmd/issues/83))

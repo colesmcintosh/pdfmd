@@ -53,10 +53,28 @@ pub(super) fn read_xref_chain(
         }
         visited.insert(current, ());
 
-        let trailer = if at_keyword(bytes, current as usize, b"xref") {
-            read_classic_xref(bytes, current as usize, &mut entries)?
+        let at = usize::try_from(current)
+            .map_err(|_| PdfError::BadXref("xref offset overflow".into()))?;
+        let trailer = if at_keyword(bytes, at, b"xref") {
+            let trailer = read_classic_xref(bytes, at, &mut entries)?;
+            // Hybrid-reference files hide compressed objects in a companion
+            // xref stream. Classic tables mark those ids free, so the stream
+            // has to overlay them or the objects disappear.
+            if let Some(stm) = trailer
+                .get(b"XRefStm")
+                .and_then(Object::as_integer)
+                .filter(|n| *n > 0)
+            {
+                let stm = stm as u64;
+                if visited.insert(stm, ()).is_none() {
+                    let stm_at = usize::try_from(stm)
+                        .map_err(|_| PdfError::BadXref("XRefStm offset overflow".into()))?;
+                    read_xref_stream_merged(bytes, stm_at, &mut entries, true)?;
+                }
+            }
+            trailer
         } else {
-            read_xref_stream(bytes, current as usize, &mut entries)?
+            read_xref_stream(bytes, at, &mut entries)?
         };
 
         // Earliest occurrence wins for incremental updates: the entry from
@@ -85,7 +103,9 @@ pub(super) fn read_xref_chain(
 }
 
 fn at_keyword(bytes: &[u8], at: usize, kw: &[u8]) -> bool {
-    bytes.get(at..at + kw.len()).is_some_and(|w| w == kw)
+    at.checked_add(kw.len())
+        .and_then(|end| bytes.get(at..end))
+        .is_some_and(|w| w == kw)
 }
 
 fn read_classic_xref(
@@ -112,6 +132,9 @@ fn read_classic_xref(
         // check below would still catch it, but only after iterating
         // billions of times. Bound by the remaining bytes up front, and
         // refuse subsection bases that would overflow when added to count.
+        if p.pos > bytes.len() {
+            return Err(PdfError::BadXref("xref subsection past EOF".into()));
+        }
         let bytes_remaining = (bytes.len() - p.pos) as u64;
         if (count as u64) * 20 > bytes_remaining {
             return Err(PdfError::BadXref(format!(
@@ -162,6 +185,15 @@ pub(super) fn read_xref_stream(
     bytes: &[u8],
     at: usize,
     out: &mut BTreeMap<ObjectId, XrefEntry>,
+) -> Result<Dictionary, PdfError> {
+    read_xref_stream_merged(bytes, at, out, false)
+}
+
+fn read_xref_stream_merged(
+    bytes: &[u8],
+    at: usize,
+    out: &mut BTreeMap<ObjectId, XrefEntry>,
+    replace_free: bool,
 ) -> Result<Dictionary, PdfError> {
     // The cross-reference stream object lives at `at`; its first line is
     // `N G obj`, same as any indirect object.
@@ -232,8 +264,11 @@ pub(super) fn read_xref_stream(
                 ));
             };
             let id = ObjectId(n, 0);
-            if out.contains_key(&id) {
-                continue;
+            if let Some(existing) = out.get(&id) {
+                let overlay_free = replace_free && matches!(existing, XrefEntry::Free);
+                if !overlay_free {
+                    continue;
+                }
             }
             match t {
                 0 => {
@@ -483,5 +518,25 @@ mod tests {
         read_xref_stream(bytes, 0, &mut out).unwrap();
         assert!(out.contains_key(&ObjectId(0, 0)));
         assert!(!out.contains_key(&ObjectId(5, 0)));
+    }
+
+    #[test]
+    fn hybrid_xrefstm_overlays_free_classic_entries() {
+        let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
+        let mut out = BTreeMap::new();
+        out.insert(ObjectId(0, 0), XrefEntry::Free);
+        read_xref_stream_merged(&bytes, 0, &mut out, true).unwrap();
+        assert_eq!(
+            format!("{:?}", out[&ObjectId(0, 0)]),
+            "Compressed { stream_obj: 9, index: 0 }",
+        );
+    }
+
+    #[test]
+    fn startxref_offset_overflow_does_not_panic() {
+        let err = Document::load(b"%PDF-1.4\nstartxref\n18446744073709551615\n%%EOF\n")
+            .err()
+            .expect("expected Err");
+        assert!(matches!(err, PdfError::BadXref(_) | PdfError::BadObject(_)));
     }
 }
