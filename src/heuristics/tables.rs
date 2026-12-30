@@ -1,5 +1,6 @@
 //! Ruled (path rects) and borderless (aligned x-columns) GFM tables.
 
+use super::escape::escape_cell;
 use super::{plain_line, text_size, VLine};
 use crate::extract::layout::{PathRect, Span, SpanKind};
 
@@ -771,10 +772,7 @@ fn render_gfm(rows: &[Vec<String>]) -> Option<String> {
     for (i, row) in rows.iter().enumerate() {
         out.push('|');
         for c in 0..cols {
-            let cell = row
-                .get(c)
-                .map(|s| s.replace('|', "\\|"))
-                .unwrap_or_default();
+            let cell = row.get(c).map(|s| escape_cell(s)).unwrap_or_default();
             out.push(' ');
             out.push_str(cell.trim());
             out.push_str(" |");
