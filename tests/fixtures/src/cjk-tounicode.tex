@@ -1,0 +1,24 @@
+% Type 0 / CID font fixture with a ToUnicode CMap.
+% Build: xelatex cjk-tounicode.tex
+% Requires xeCJK and the Noto Serif CJK SC family (fonts-noto-cjk).
+\documentclass[11pt]{article}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK SC}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\begin{document}
+{\LARGE 多语言字体样例}\\[0.6em]
+{\large CJK ToUnicode Fixture}
+
+本文使用 Type 0 字体与 ToUnicode 映射，确保中文可以还原为 Unicode。
+
+\section*{要点}
+\begin{itemize}
+  \item 提取汉字：你好世界
+  \item 保留混排：PDF 与 Markdown
+  \item 识别标点：句号、逗号。
+\end{itemize}
+
+English sentence after the Chinese list: the quick brown fox.
+
+\end{document}
