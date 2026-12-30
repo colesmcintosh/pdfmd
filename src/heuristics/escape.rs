@@ -73,7 +73,13 @@ pub(super) fn escape_cell(text: &str) -> String {
             rest = &rest[tag.len()..];
             continue;
         }
-        let next = next_script_tag(rest).unwrap_or(rest.len());
+        if let Some(link_len) = markdown_link_prefix(rest) {
+            // Links we emitted are already destination-escaped.
+            out.push_str(&rest[..link_len].replace('|', "\\|"));
+            rest = &rest[link_len..];
+            continue;
+        }
+        let next = next_special_cell_markup(rest).unwrap_or(rest.len());
         let chunk = &rest[..next];
         for ch in escape_inline(chunk).chars() {
             if ch == '|' {
@@ -85,6 +91,63 @@ pub(super) fn escape_cell(text: &str) -> String {
         rest = &rest[next..];
     }
     out
+}
+
+fn next_special_cell_markup(s: &str) -> Option<usize> {
+    let script = next_script_tag(s);
+    let link = s.find('[');
+    match (script, link) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn markdown_link_prefix(s: &str) -> Option<usize> {
+    if !s.starts_with('[') {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b']' if bytes.get(i + 1) == Some(&b'(') => {
+                let dest = &s[i + 2..];
+                let dest_len = markdown_destination_len(dest)?;
+                return Some(i + 2 + dest_len);
+            }
+            b']' => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn markdown_destination_len(s: &str) -> Option<usize> {
+    if let Some(inner) = s.strip_prefix('<') {
+        let bytes = inner.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'>' if bytes.get(i + 1) == Some(&b')') => return Some(i + 3),
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i + 1),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn needs_inline_escape(text: &str) -> bool {

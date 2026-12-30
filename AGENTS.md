@@ -41,7 +41,8 @@ stays for callers built against the older signature. The Python package
 re-exports that same surface as
 `convert`, `convert_file`, `convert_many`, `ConvertResult`, `Image`,
 `PdfError`, and `library_path`, with `pdfmd/__main__.py` as the CLI
-behind `python -m pdfmd` and the wheel's `pdfmd` script.
+behind `python -m pdfmd` and the wheel's `pdfmd` script. The package
+ships `py.typed` and inline annotations for that surface.
 
 ## Commands
 

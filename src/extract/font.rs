@@ -2,8 +2,9 @@
 //!
 //! Combines a base encoding, a /Differences override, and an optional
 //! /ToUnicode CMap into a single `decode` entry point. Composite fonts
-//! without ToUnicode fall back to an encoding CMap, the descendant font
-//! program, or a UCS CIDSystemInfo ordering.
+//! without ToUnicode fall back to a predefined Unicode CJK CMap, an
+//! encoding CMap, the descendant font program, or a UCS CIDSystemInfo
+//! ordering.
 
 use std::collections::HashMap;
 
@@ -50,6 +51,9 @@ struct CompositeFallback {
     cid_unicode: HashMap<u32, Box<str>>,
     /// `/CIDSystemInfo` Ordering is UCS/UCS2/UCS4, so the CID is a scalar.
     ucs_cids: bool,
+    /// Predefined Unicode CJK CMap (`UniGB-UCS2-H`, `UniJIS-UTF16-V`, …).
+    /// Character codes decode as Unicode without CMap tables.
+    unicode: Option<cmap::UnicodeCMap>,
 }
 
 /// Advance widths in glyph units; `scale` maps them to text space
@@ -193,14 +197,29 @@ impl PdfFont {
         // Composite codes are multi-byte, which word spacing never touches.
         let mut total = 0.0;
         let mut glyphs = 0;
-        for chunk in bytes.chunks(self.code_width.max(1)) {
-            let code = chunk.iter().fold(0u32, |acc, &b| (acc << 8) | b as u32);
-            total += metrics
-                .by_code
-                .get(&code)
-                .copied()
-                .unwrap_or(metrics.default);
-            glyphs += 1;
+        if let Some(kind) = self.composite.as_ref().and_then(|c| c.unicode) {
+            cmap::walk_unicode_cmap(kind, bytes, |ch, _| {
+                if let Some(ch) = ch {
+                    total += metrics
+                        .by_code
+                        .get(&(ch as u32))
+                        .copied()
+                        .unwrap_or(metrics.default);
+                } else {
+                    total += metrics.default;
+                }
+                glyphs += 1;
+            });
+        } else {
+            for chunk in bytes.chunks(self.code_width.max(1)) {
+                let code = chunk.iter().fold(0u32, |acc, &b| (acc << 8) | b as u32);
+                total += metrics
+                    .by_code
+                    .get(&code)
+                    .copied()
+                    .unwrap_or(metrics.default);
+                glyphs += 1;
+            }
         }
         Some(Advance {
             width: total * metrics.scale,
@@ -219,6 +238,11 @@ impl PdfFont {
                     out.push_str(s);
                 }
             }
+            return;
+        }
+
+        if let Some(kind) = self.composite.as_ref().and_then(|c| c.unicode) {
+            cmap::decode_predefined_unicode(kind, bytes, out);
             return;
         }
 
@@ -443,6 +467,9 @@ fn composite_code_width(font: &PdfFont) -> usize {
         if let Some(cmap) = fallback.encoding.as_ref().filter(|c| !c.is_empty()) {
             return cmap.code_width();
         }
+        if let Some(kind) = fallback.unicode {
+            return kind.code_width();
+        }
     }
     2
 }
@@ -455,6 +482,7 @@ fn build_composite_fallback(
     match font_dict.get(b"Encoding") {
         Some(Object::Name(name)) => {
             fallback.identity = name == b"Identity-H" || name == b"Identity-V";
+            fallback.unicode = cmap::predefined_unicode_cmap(name);
         }
         Some(obj) => {
             if let Some(stream) = follow_stream(doc, Some(obj)) {
@@ -472,6 +500,12 @@ fn build_composite_fallback(
             // Encoding is required, but Identity is the usual default.
             fallback.identity = true;
         }
+    }
+
+    // Codes are already Unicode; the descendant program and CID tables
+    // are not needed to recover text.
+    if fallback.unicode.is_some() {
+        return fallback;
     }
 
     let Some(descendant) = descendant_dict(doc, font_dict) else {
@@ -953,20 +987,172 @@ mod tests {
         assert_eq!(out, "AB");
     }
 
-    #[test]
-    fn predefined_cjk_encoding_name_is_still_unmapped() {
-        let doc = load_minimal_doc_str(&[(
-            4,
-            "<</Type/Font/Subtype/Type0/Encoding/UniGB-UCS2-H/DescendantFonts [5 0 R]>>",
-        ),
-        (
-            5,
-            "<</Type/Font/Subtype/CIDFontType0/CIDSystemInfo <</Registry (Adobe) /Ordering (GB1) /Supplement 2>> >>",
-        )]);
+    fn decode_type0(encoding: &str, bytes: &[u8]) -> String {
+        let type0 =
+            format!("<</Type/Font/Subtype/Type0/Encoding/{encoding}/DescendantFonts [5 0 R]>>");
+        let doc = load_minimal_doc_str(&[
+            (4, type0.as_str()),
+            (
+                5,
+                "<</Type/Font/Subtype/CIDFontType0/CIDSystemInfo <</Registry (Adobe) /Ordering (GB1) /Supplement 2>> /DW 1000>>",
+            ),
+        ]);
         let font = PdfFont::from_object(&doc, ObjectId(4, 0));
         let mut out = String::new();
-        font.decode_into(&[0x00, 0x41], &mut out);
-        assert!(out.is_empty());
+        font.decode_into(bytes, &mut out);
+        out
+    }
+
+    #[test]
+    fn predefined_ucs2_cjk_cmaps_decode_codes_as_unicode() {
+        assert_eq!(
+            decode_type0("UniGB-UCS2-H", &[0x00, 0x41, 0x4E, 0x2D]),
+            "A中"
+        );
+        assert_eq!(decode_type0("UniGB-UCS2-V", &[0x4E, 0x2D]), "中");
+        assert_eq!(decode_type0("UniJIS-UCS2-H", &[0x30, 0x42]), "あ");
+        assert_eq!(decode_type0("UniJIS-UCS2-V", &[0x00, 0x42]), "B");
+        assert_eq!(decode_type0("UniCNS-UCS2-H", &[0x4E, 0x2D]), "中");
+        assert_eq!(decode_type0("UniKS-UCS2-H", &[0xD5, 0x5C]), "한");
+        // Half-width variant still uses UCS-2 codes (U+FF71 = ｱ).
+        assert_eq!(decode_type0("UniJIS-UCS2-HW-H", &[0xFF, 0x71]), "ｱ");
+    }
+
+    #[test]
+    fn predefined_utf16_cjk_cmaps_decode_bmp_and_surrogates() {
+        assert_eq!(
+            decode_type0("UniGB-UTF16-H", &[0x4F, 0x60, 0x59, 0x7D]),
+            "你好"
+        );
+        assert_eq!(decode_type0("UniGB-UTF16-V", &[0x4E, 0x2D]), "中");
+        assert_eq!(decode_type0("UniJIS-UTF16-H", &[0x30, 0x42]), "あ");
+        assert_eq!(decode_type0("UniCNS-UTF16-H", &[0x4E, 0x2D]), "中");
+        assert_eq!(decode_type0("UniKS-UTF16-H", &[0xD5, 0x5C]), "한");
+        // U+20BB7 𠮷 as UTF-16BE surrogate pair.
+        assert_eq!(
+            decode_type0("UniJIS-UTF16-H", &[0xD8, 0x42, 0xDF, 0xB7]),
+            "𠮷"
+        );
+    }
+
+    #[test]
+    fn predefined_utf32_and_utf8_cjk_cmaps_decode_as_unicode() {
+        assert_eq!(
+            decode_type0("UniGB-UTF32-H", &[0x00, 0x00, 0x4E, 0x2D]),
+            "中"
+        );
+        assert_eq!(decode_type0("UniGB-UTF8-H", "中".as_bytes()), "中");
+        let doc = load_minimal_doc_str(&[
+            (
+                4,
+                "<</Type/Font/Subtype/Type0/Encoding/UniGB-UTF32-V/DescendantFonts [5 0 R]>>",
+            ),
+            (5, "<</Type/Font/Subtype/CIDFontType0/DW 1000>>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        assert_eq!(font.code_width, 4);
+    }
+
+    #[test]
+    fn non_unicode_predefined_cjk_cmaps_stay_unmapped() {
+        // GBK-EUC-H and friends need large code→CID tables we do not bundle.
+        assert!(decode_type0("GBK-EUC-H", &[0x00, 0x41]).is_empty());
+        assert!(decode_type0("GB-EUC-H", &[0x4E, 0x2D]).is_empty());
+        assert!(decode_type0("90ms-RKSJ-H", &[0x82, 0xA0]).is_empty());
+        assert!(decode_type0("ETen-B5-H", &[0xA4, 0x40]).is_empty());
+        assert!(decode_type0("KSCms-UHC-H", &[0xB0, 0xA1]).is_empty());
+    }
+
+    #[test]
+    fn to_unicode_still_wins_over_predefined_unicode_cmap() {
+        let payload =
+            b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar <4E2D> <0058> endbfchar\n";
+        let to_unicode = stream_payload(payload);
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/UniGB-UCS2-H/ToUnicode 8 0 R/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType0 /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+            ),
+            (8, to_unicode.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x4E, 0x2D], &mut out);
+        assert_eq!(out, "X");
+    }
+
+    #[test]
+    fn empty_to_unicode_falls_back_to_unicode_cmap() {
+        let empty = stream_payload(b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n");
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/Encoding/UniGB-UCS2-H/ToUnicode 8 0 R/DescendantFonts [5 0 R]>>",
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /CIDFontType0 /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+            ),
+            (8, empty.as_slice()),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x4E, 0x2D], &mut out);
+        assert_eq!(out, "中");
+    }
+
+    #[test]
+    fn unicode_cmap_advance_counts_utf16_surrogate_pairs_as_one_glyph() {
+        let doc = load_minimal_doc_str(&[
+            (
+                4,
+                "<</Type/Font/Subtype/Type0/Encoding/UniGB-UTF16-H/DescendantFonts [5 0 R]>>",
+            ),
+            (5, "<</Type/Font/Subtype/CIDFontType0/DW 1000>>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        // 'A' (2 bytes) + 𠮷 (4-byte surrogate pair) → 2 glyphs at /DW 1000.
+        let advance = font
+            .advance(&[0x00, 0x41, 0xD8, 0x42, 0xDF, 0xB7])
+            .expect("widths");
+        assert_eq!(advance.glyphs, 2);
+        assert!((advance.width - 2.0).abs() < 1e-4, "{advance:?}");
+        // Unpaired surrogate still advances as one code, using /DW.
+        let skipped = font.advance(&[0xD8, 0x42, 0x00, 0x41]).expect("widths");
+        assert_eq!(skipped.glyphs, 2);
+    }
+
+    #[test]
+    fn synthetic_pdf_extracts_unigb_utf16_without_tounicode() {
+        // 你好 as UTF-16BE, Type 0 / UniGB-UTF16-H, no ToUnicode, no font program.
+        let body = b"%PDF-1.4\n\
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n\
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj\n\
+4 0 obj <</Length 29>>\nstream\nBT /F1 12 Tf <4F60597D> Tj ET\nendstream\nendobj\n\
+5 0 obj <</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding/UniGB-UTF16-H/DescendantFonts [6 0 R]>> endobj\n\
+6 0 obj <</Type/Font/Subtype/CIDFontType0/BaseFont/Foo/CIDSystemInfo <</Registry (Adobe) /Ordering (GB1) /Supplement 2>> /DW 1000>> endobj\n";
+        let pdf = crate::pdf::test_pdf::build_xref_pdf(body);
+        let (pages, _) = crate::extract::extract_text(&pdf, false).expect("extract");
+        assert_eq!(pages, vec!["你好"]);
+    }
+
+    #[test]
+    fn synthetic_pdf_extracts_unigb_ucs2_without_tounicode() {
+        let body = b"%PDF-1.4\n\
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n\
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj\n\
+4 0 obj <</Length 25>>\nstream\nBT /F1 12 Tf <4E2D> Tj ET\nendstream\nendobj\n\
+5 0 obj <</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding/UniGB-UCS2-H/DescendantFonts [6 0 R]>> endobj\n\
+6 0 obj <</Type/Font/Subtype/CIDFontType0/BaseFont/Foo/CIDSystemInfo <</Registry (Adobe) /Ordering (GB1) /Supplement 2>> /DW 1000>> endobj\n";
+        let pdf = crate::pdf::test_pdf::build_xref_pdf(body);
+        let (pages, _) = crate::extract::extract_text(&pdf, false).expect("extract");
+        assert_eq!(pages, vec!["中"]);
     }
 
     #[test]

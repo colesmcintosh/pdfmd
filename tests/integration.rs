@@ -82,6 +82,104 @@ fn converts_a_page_selection_and_keeps_original_empty_pages() {
 }
 
 #[test]
+fn sample_pdf_emits_uri_annotation_links() {
+    let bytes = std::fs::read(reference_pdf()).expect("read fixture");
+    let out =
+        pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default()).expect("convert");
+    let md = &out.markdown;
+    assert!(
+        md.contains("](https://arxiv.org/abs/2605.08070v1)"),
+        "arXiv stamp URI missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://ai.meta.com/blog/meta-llama-3-1/)"),
+        "bibliography URL missing:\n{md}"
+    );
+    assert!(
+        md.contains("](https://arxiv.org/abs/arXiv:2503.05980)"),
+        "linked reference title missing:\n{md}"
+    );
+    let link_count = md.matches("](http").count();
+    assert!(
+        link_count >= 20,
+        "expected sample.pdf URI links in Markdown, found {link_count}:\n{md}"
+    );
+    // Internal GoTo citations stay plain text.
+    assert!(!md.contains("cite."), "{md}");
+}
+
+fn linked_text_pdf(uri: &str) -> Vec<u8> {
+    let content = "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Click here) Tj ET";
+    let body = format!(
+        "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 300 200]/Contents 4 0 R/Annots[6 0 R]>> endobj
+4 0 obj <</Length {}>>
+stream
+{content}
+endstream
+endobj
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 140 114]/A<</S/URI/URI({uri})>>>> endobj
+",
+        content.len()
+    );
+    let mut pdf = body.into_bytes();
+    // Classic xref is enough for these one-page fixtures.
+    let mut offsets = Vec::new();
+    for n in 1..=6 {
+        let needle = format!("{n} 0 obj");
+        let off = pdf
+            .windows(needle.len())
+            .position(|w| w == needle.as_bytes())
+            .expect("object");
+        offsets.push(off);
+    }
+    let xref_off = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer <</Size 7/Root 1 0 R>>\nstartxref\n{xref_off}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn uri_scheme_allowlist_and_destination_escaping() {
+    let convert = |uri: &str| {
+        pdfmd::convert_pdf_to_markdown(&linked_text_pdf(uri), &pdfmd::ConvertOptions::default())
+            .expect("convert")
+            .markdown
+    };
+
+    for uri in [
+        "javascript:alert(1)",
+        "  JaVaScRiPt:alert(1)",
+        "data:text/html,hi",
+        "file:///etc/passwd",
+        "example.com/relative",
+    ] {
+        let md = convert(uri);
+        assert!(md.contains("Click here"), "{uri}: {md}");
+        assert!(!md.contains("]("), "{uri}: {md}");
+        assert!(
+            !md.to_ascii_lowercase().contains("javascript:"),
+            "{uri}: {md}"
+        );
+    }
+
+    let md = convert("https://example.com/a\\) b");
+    assert!(
+        md.contains("[Click here](<https://example.com/a) b>)"),
+        "{md}"
+    );
+}
+
+#[test]
 fn page_breaks_insert_horizontal_rules() {
     let bytes = std::fs::read(reference_pdf()).expect("read fixture");
     let with = pdfmd::convert_pdf_to_markdown(

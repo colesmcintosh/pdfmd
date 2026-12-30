@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import importlib.util
 import io
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import typing
 import unittest
 from pathlib import Path
 
@@ -322,6 +326,65 @@ class MetadataTests(unittest.TestCase):
         self.assertIn("images", repr(result))
         self.assertIn("bytes", repr(result.images[0]))
 
+    def test_py_typed_marker_ships_with_the_package(self) -> None:
+        marker = Path(pdfmd.__file__).resolve().parent / "py.typed"
+        self.assertTrue(marker.is_file(), marker)
+
+    def test_public_api_exposes_precise_type_hints(self) -> None:
+        convert = typing.get_type_hints(pdfmd.convert)
+        self.assertEqual(convert["return"], pdfmd.ConvertResult)
+        self.assertEqual(convert["data"], pdfmd.Data)
+        self.assertEqual(convert["page_breaks"], bool)
+        self.assertEqual(convert["image_dir"], typing.Optional[str])
+        self.assertEqual(convert["pages"], typing.Optional[str])
+
+        convert_file = typing.get_type_hints(pdfmd.convert_file)
+        self.assertEqual(convert_file["return"], pdfmd.ConvertResult)
+        self.assertEqual(convert_file["path"], pdfmd.StrPath)
+
+        convert_many = typing.get_type_hints(pdfmd.convert_many)
+        self.assertEqual(convert_many["return"], typing.List[pdfmd.ConvertResult])
+        self.assertEqual(convert_many["sources"], typing.Iterable[pdfmd.Source])
+        self.assertEqual(convert_many["workers"], typing.Optional[int])
+
+        self.assertEqual(typing.get_type_hints(pdfmd.library_path)["return"], Path)
+        self.assertEqual(typing.get_type_hints(pdfmd.Image)["filename"], str)
+        self.assertEqual(typing.get_type_hints(pdfmd.Image)["data"], bytes)
+        result_hints = typing.get_type_hints(pdfmd.ConvertResult)
+        self.assertEqual(result_hints["markdown"], str)
+        self.assertEqual(result_hints["images"], typing.List[pdfmd.Image])
+        self.assertEqual(result_hints["empty_pages"], typing.List[int])
+        self.assertEqual(result_hints["page_count"], int)
+        self.assertEqual(
+            typing.get_type_hints(pdfmd.ConvertResult.write_images)["return"],
+            typing.List[Path],
+        )
+        self.assertTrue(issubclass(pdfmd.PdfError, Exception))
+        self.assertEqual(typing.get_type_hints(pdfmd)["__version__"], str)
+
+    def test_usage_example_typechecks_when_a_checker_is_available(self) -> None:
+        command = _type_checker_command()
+        if command is None:
+            self.skipTest("no type checker is installed")
+        example = Path(__file__).resolve().parent / "typing_usage.py"
+        env = os.environ.copy()
+        package_root = str(Path(pdfmd.__file__).resolve().parent.parent)
+        env["PYTHONPATH"] = os.pathsep.join(
+            [package_root, env["PYTHONPATH"]] if env.get("PYTHONPATH") else [package_root]
+        )
+        completed = subprocess.run(
+            [*command, str(example)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(
+            completed.returncode,
+            0,
+            completed.stdout + completed.stderr,
+        )
+
 
 class LibraryDiscoveryTests(unittest.TestCase):
     def test_env_override_wins(self) -> None:
@@ -340,6 +403,21 @@ class LibraryDiscoveryTests(unittest.TestCase):
             self.assertIn("nope.so", str(caught.exception))
         finally:
             del os.environ["PDFMD_LIBRARY"]
+
+
+def _type_checker_command() -> list[str] | None:
+    """Return a checker invocation if one is already installed."""
+    if importlib.util.find_spec("mypy") is not None:
+        return [sys.executable, "-m", "mypy", "--strict"]
+    mypy = shutil.which("mypy")
+    if mypy:
+        return [mypy, "--strict"]
+    pyright = shutil.which("pyright")
+    if pyright:
+        return [pyright]
+    if importlib.util.find_spec("pyright") is not None:
+        return [sys.executable, "-m", "pyright"]
+    return None
 
 
 def _xref_pdf(body: bytes) -> bytes:

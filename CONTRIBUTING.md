@@ -37,6 +37,16 @@ cargo run --release --bin quality --features dev-harness -- audit tests/fixtures
    [performance](.github/ISSUE_TEMPLATE/performance.yml) issue form when needed, and
    the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for your PR.
 
+## GitHub Actions
+
+Third-party actions in [`.github/workflows/`](.github/workflows/) are pinned
+to a full commit SHA, with the release tag in a trailing comment
+(`owner/action@<40-char-sha> # vX.Y.Z`). Do not replace a pin with a
+floating tag such as `@v7`. Dependabot watches the `github-actions`
+ecosystem and opens pull requests when a pin can move. Workflows default
+to `permissions: contents: read`; grant a wider token only on the job
+that needs it.
+
 ## Releasing
 
 Releases are git tags. [`.github/workflows/release.yml`](.github/workflows/release.yml)
@@ -114,5 +124,5 @@ The release is built with the runner's stable toolchain, not with the
 
 Do not publish the Python package. The `pdfmd` name on PyPI belongs to
 an unrelated project. The bindings require Python 3.11 or later, and
-building them needs setuptools 84.1.0 or newer. Bindings stay
-`pip install ./python` from a checkout.
+building them needs setuptools 84.1.0 or newer. The installed package
+ships `py.typed`. Bindings stay `pip install ./python` from a checkout.

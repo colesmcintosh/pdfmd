@@ -88,7 +88,7 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
-The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer.
+The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer. The installed package ships `py.typed` and inline annotations for `convert`, `convert_file`, `convert_many`, `ConvertResult`, `Image`, and `PdfError`.
 
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
@@ -132,10 +132,11 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 
 - **Columns & bands:** reads multi-column pages left-to-right, top-to-bottom, keeping full-width titles, captions, and tables whole in place while separating side-by-side column tables.
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
-- **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
+- **Headings:** recovers hierarchy from tagged-PDF roles (`/H`, `/H1`–`/H6`, producer names such as `/Heading 1`, and `/RoleMap` aliases), font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`). Untagged PDFs still use the visual heuristics alone.
 - **Text & margins:** reconstructs nested bullet and ordered lists from starter indent (and tagged-PDF `/L` `/LI` roles when present), including wrapped multi-line items and mixed list types, plus bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
 - **Rotated pages:** honours inheritable `/Rotate` (including values that are not a multiple of 90) and rotated text matrices so line grouping follows the displayed reading order on landscape pages.
 - **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
+- **Links:** `/Link` annotations with a `/URI` action become `[text](uri)` when painted text falls inside the annotation `/Rect`. Only `http`, `https`, and `mailto` destinations are emitted; other schemes stay plain text. Wrapped multi-line runs of the same URI merge into one link. Internal `/GoTo` and `/Dest` links are omitted: Markdown has no PDF named-destination target.
 
 ## Performance
 
@@ -181,7 +182,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-690 Rust tests (568 library unit + 26 CLI + 35 integration + 56 end-to-end quality + 5 scorer unit tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Four additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+748 Rust tests (609 library unit + 26 CLI + 37 integration + 65 end-to-end quality + 5 scorer unit + 6 workflow tests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -202,7 +203,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 ## Architecture
 
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
-- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
+- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, predefined Unicode CJK CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
 - `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
 - `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
 
@@ -211,8 +212,9 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
-- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined CJK CMaps and collections such as Adobe-Japan1 are not loaded; those fonts still need ToUnicode.
+- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined Unicode CJK CMaps (`UniGB-UCS2-H`, `UniJIS-UTF16-H`, and the other `Uni*-UCS2/UTF8/UTF16/UTF32-H/V` names) decode character codes directly as Unicode. Non-Unicode predefined CMaps such as `GBK-EUC-H`, `90ms-RKSJ-H`, and `ETen-B5-H` need large code-to-CID tables that are not bundled; those fonts still need ToUnicode. Collections such as Adobe-Japan1 are not loaded.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
+- URI links come from `/Link` annotations. Internal `/GoTo` / `/Dest` jumps, other annotation subtypes, and a general annotation toolkit are out of scope.
 
 ## Contributing & License
 

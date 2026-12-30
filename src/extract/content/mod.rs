@@ -63,10 +63,11 @@ const TJ_SPACE_THRESHOLD: f32 = 100.0;
 /// only needs a handful of axis-aligned rules.
 const MAX_PATH_RECTS: usize = 256;
 
-struct PageExtractCfg {
+struct PageExtractCfg<'a> {
     limits: FormExecutionLimits,
     keep_text: bool,
     geom: PageGeom,
+    link_rects: &'a [(f32, f32, f32, f32)],
 }
 
 /// Operand stack for a single content-stream operator. PDF operators take at
@@ -158,6 +159,7 @@ struct PageBuilder {
     emitted: usize,
     /// Parallel to `layout.spans`: writing direction and baseline length.
     span_geom: Vec<SpanGeom>,
+    link_rects: Vec<(f32, f32, f32, f32)>,
 }
 
 impl PageBuilder {
@@ -190,6 +192,7 @@ impl PageBuilder {
             scratch: String::new(),
             keep_text,
             last_ws: true,
+            link_rects: Vec::new(),
             last_alnum: false,
             emitted: 0,
             span_geom,
@@ -231,31 +234,33 @@ impl PageBuilder {
     }
 }
 
-pub(super) struct PageLayoutOpts {
-    pub(super) keep_text: bool,
-    pub(super) geom: PageGeom,
+pub(super) struct LayoutForms<'a, 'fonts> {
+    pub xobjects: &'a HashMap<ObjectId, FormXObject>,
+    pub fonts: &'a HashMap<ObjectId, PageFonts<'fonts>>,
+    pub images: &'a ImageFilenames<'a>,
+    pub link_rects: &'a [(f32, f32, f32, f32)],
+    pub geom: PageGeom,
 }
 
 pub(super) fn extract_page_layout<'fonts>(
     content_bytes: &[u8],
     fonts: &PageFonts<'fonts>,
     xobjects: &HashMap<Vec<u8>, ObjectId>,
-    forms: &HashMap<ObjectId, FormXObject>,
-    form_fonts: &HashMap<ObjectId, PageFonts<'fonts>>,
-    image_filenames: &ImageFilenames<'_>,
-    opts: PageLayoutOpts,
-) -> PageLayout {
+    forms: &LayoutForms<'_, 'fonts>,
+    keep_text: bool,
+) -> (PageLayout, super::orient::PageMap) {
     extract_page_with_form_limits(
         content_bytes,
         fonts,
         xobjects,
-        forms,
-        form_fonts,
-        image_filenames,
+        forms.xobjects,
+        forms.fonts,
+        forms.images,
         PageExtractCfg {
             limits: FORM_EXECUTION_LIMITS,
-            keep_text: opts.keep_text,
-            geom: opts.geom,
+            keep_text,
+            geom: forms.geom,
+            link_rects: forms.link_rects,
         },
     )
 }
@@ -282,8 +287,10 @@ fn extract_page_text_with_forms<'fonts>(
             limits,
             keep_text: true,
             geom: PageGeom::upright(),
+            link_rects: &[],
         },
     )
+    .0
     .text
 }
 
@@ -294,9 +301,10 @@ fn extract_page_with_form_limits<'fonts>(
     forms: &HashMap<ObjectId, FormXObject>,
     form_fonts: &HashMap<ObjectId, PageFonts<'fonts>>,
     image_filenames: &ImageFilenames<'_>,
-    cfg: PageExtractCfg,
-) -> PageLayout {
+    cfg: PageExtractCfg<'_>,
+) -> (PageLayout, super::orient::PageMap) {
     let mut page = PageBuilder::create(content_bytes.len(), cfg.keep_text);
+    page.link_rects = cfg.link_rects.to_vec();
     let resources = ContentResources { fonts, xobjects };
     let form_context = FormContext {
         forms,
@@ -323,8 +331,8 @@ fn extract_page_with_form_limits<'fonts>(
     if keep_text {
         layout.text = out;
     }
-    orient_page_layout(&mut layout, &mut span_geom, cfg.geom);
-    layout
+    let map = orient_page_layout(&mut layout, &mut span_geom, cfg.geom);
+    (layout, map)
 }
 
 fn extract_content_into<'fonts>(
@@ -808,6 +816,7 @@ fn emit_image_marker(
         kind: SpanKind::Image,
         mcid: page.mcid,
         space_before: false,
+        uri: None,
     });
     page.span_geom.push(SpanGeom::horizontal(1.0));
     true
@@ -984,8 +993,27 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
         kind: SpanKind::Text,
         mcid: page.mcid,
         space_before: space,
+        uri: None,
     });
     page.span_geom.push(geom);
+}
+
+fn link_rect_id(rects: &[(f32, f32, f32, f32)], x: f32, y: f32, h: f32) -> Option<usize> {
+    if rects.is_empty() {
+        return None;
+    }
+    let cy = y + h.max(0.1) * 0.35;
+    rects.iter().position(|&(x0, y0, x1, y1)| {
+        x >= x0 - 1.0 && x <= x1 + 1.0 && cy >= y0 - 1.0 && cy <= y1 + 1.0
+    })
+}
+
+fn run_stays_in_link(rects: &[(f32, f32, f32, f32)], id: Option<usize>, x: f32, w: f32) -> bool {
+    let Some(i) = id else {
+        return true;
+    };
+    let (_, _, x1, _) = rects[i];
+    x + w <= x1 + 2.0
 }
 
 fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &str) {
@@ -1061,6 +1089,7 @@ fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &st
         kind: SpanKind::Text,
         mcid: page.mcid,
         space_before: added_space,
+        uri: None,
     });
     page.span_geom.push(geom);
 }
@@ -1128,6 +1157,13 @@ fn merge_span(
         along.abs() < 1.0 || along <= prev + font_size * 0.6
     };
     if !close {
+        return false;
+    }
+    // Keep a URI-link run from swallowing neighbouring unlinked glyphs.
+    let last_link = link_rect_id(&page.link_rects, last.x, last.y, last.height);
+    let next_link = link_rect_id(&page.link_rects, x, y, font_size);
+    let run_w = if horizontal { extra_w } else { geom.advance };
+    if last_link != next_link || !run_stays_in_link(&page.link_rects, last_link, x, run_w) {
         return false;
     }
     let last_x = last.x;
@@ -1991,18 +2027,23 @@ ET
     fn emit_records_positioned_text_and_path_rects() {
         let font = PdfFont::default();
         let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
         let layout = extract_page_layout(
             b"BT /F1 18 Tf 1 0 0 1 50 700 Tm (Hello) Tj ET 10 20 30 40 re",
             &fonts,
             &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            PageLayoutOpts {
-                keep_text: true,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
                 geom: PageGeom::upright(),
             },
-        );
+            true,
+        )
+        .0;
         assert_eq!(layout.text, "Hello");
         assert_eq!(layout.spans.len(), 1);
         assert!((layout.spans[0].x - 50.0).abs() < 0.1);
@@ -2015,18 +2056,23 @@ ET
     fn measured_layout(content: &[u8]) -> PageLayout {
         let font = PdfFont::with_uniform_width(500.0);
         let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
         extract_page_layout(
             content,
             &fonts,
             &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            PageLayoutOpts {
-                keep_text: true,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
                 geom: PageGeom::upright(),
             },
+            true,
         )
+        .0
     }
 
     #[test]
@@ -2084,18 +2130,23 @@ ET
     fn graphics_state_and_path_ops_are_recorded() {
         let font = PdfFont::default();
         let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
         let layout = extract_page_layout(
             b"q 2 0 0 2 0 0 cm 0 0 m 40 0 l Q 10 20 30 40 re /Span BMC BT /F1 12 Tf (X) Tj ET EMC",
             &fonts,
             &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            PageLayoutOpts {
-                keep_text: true,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
                 geom: PageGeom::upright(),
             },
-        );
+            true,
+        )
+        .0;
         assert!(layout.rects.len() >= 2);
         assert_eq!(layout.spans[0].text, "X");
         assert_eq!(layout.spans[0].mcid, None);
@@ -2107,18 +2158,23 @@ ET
     fn bdc_attaches_mcid_to_span() {
         let font = PdfFont::default();
         let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
         let layout = extract_page_layout(
             b"BT /F1 12 Tf /P << /MCID 3 >> BDC (Hi) Tj EMC ET",
             &fonts,
             &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            PageLayoutOpts {
-                keep_text: true,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
                 geom: PageGeom::upright(),
             },
-        );
+            true,
+        )
+        .0;
         assert_eq!(layout.spans[0].text, "Hi");
         assert_eq!(layout.spans[0].mcid, Some(3));
     }
@@ -2149,18 +2205,23 @@ ET
     fn layout_of(content: &[u8]) -> PageLayout {
         let font = PdfFont::default();
         let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
         extract_page_layout(
             content,
             &fonts,
             &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            &HashMap::new(),
-            PageLayoutOpts {
-                keep_text: true,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
                 geom: PageGeom::upright(),
             },
+            true,
         )
+        .0
     }
 
     #[test]

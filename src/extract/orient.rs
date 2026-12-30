@@ -154,14 +154,53 @@ fn dominant_quadrant(dirs: &[SpanGeom], kinds: impl Iterator<Item = SpanKind>) -
     (best as i32) * 90
 }
 
+/// Display transform applied to a page: `/Rotate`, then a quadrant snap of
+/// the dominant writing direction.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PageMap {
+    geom: PageGeom,
+    quad: i32,
+}
+
+impl PageMap {
+    pub(super) fn map_point(self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = if self.geom.rotate != 0 {
+            rotate_point(self.geom, x, y)
+        } else {
+            (x, y)
+        };
+        match self.quad {
+            90 => (y, -x),
+            180 => (-x, -y),
+            270 => (-y, x),
+            _ => (x, y),
+        }
+    }
+
+    pub(super) fn map_box(self, x0: f32, y0: f32, x1: f32, y1: f32) -> (f32, f32, f32, f32) {
+        let corners = [
+            self.map_point(x0, y0),
+            self.map_point(x1, y0),
+            self.map_point(x0, y1),
+            self.map_point(x1, y1),
+        ];
+        let min_x = corners.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+        let min_y = corners.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+        let max_x = corners.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let max_y = corners.iter().map(|p| p.1).fold(f32::MIN, f32::max);
+        (min_x, min_y, max_x, max_y)
+    }
+}
+
 /// Rewrite `layout` so `/Rotate` and the dominant text direction read as
 /// upright horizontal lines. `dirs` is parallel to `layout.spans`.
-pub(super) fn orient_page_layout(layout: &mut PageLayout, dirs: &mut [SpanGeom], geom: PageGeom) {
-    if layout.spans.is_empty() {
-        return;
-    }
-    if dirs.len() != layout.spans.len() {
-        return;
+pub(super) fn orient_page_layout(
+    layout: &mut PageLayout,
+    dirs: &mut [SpanGeom],
+    geom: PageGeom,
+) -> PageMap {
+    if layout.spans.is_empty() || dirs.len() != layout.spans.len() {
+        return PageMap { geom, quad: 0 };
     }
 
     if geom.rotate != 0 {
@@ -189,7 +228,7 @@ pub(super) fn orient_page_layout(layout: &mut PageLayout, dirs: &mut [SpanGeom],
                 }
             }
         }
-        return;
+        return PageMap { geom, quad: 0 };
     }
 
     // After `/Rotate`, map the remaining writing direction onto +x so the
@@ -236,6 +275,7 @@ pub(super) fn orient_page_layout(layout: &mut PageLayout, dirs: &mut [SpanGeom],
         rect.w = (max_x - min_x).max(0.0);
         rect.h = (max_y - min_y).max(0.0);
     }
+    PageMap { geom, quad }
 }
 
 #[cfg(test)]
@@ -295,6 +335,7 @@ mod tests {
             kind: SpanKind::Text,
             mcid: None,
             space_before: false,
+            uri: None,
         }
     }
 

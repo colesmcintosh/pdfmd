@@ -45,7 +45,7 @@ Tagged PDF with headings, lists, and a ruled table.
 - License: MIT (fixture text and layout)
 - Size: about 43 KB, 1 page
 - Covers: `/StructTreeRoot`, LibreOffice `/S /Heading 1` role names,
-  tagged lists and table cells, Liberation/Noto TrueType fonts
+  `/RoleMap`, tagged lists and table cells, Liberation/Noto TrueType fonts
 
 ## `cjk-tounicode.pdf`
 

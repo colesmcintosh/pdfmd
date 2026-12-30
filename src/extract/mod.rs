@@ -12,6 +12,7 @@ mod font;
 mod glyphs;
 mod image;
 pub(crate) mod layout;
+mod links;
 mod orient;
 mod parser;
 mod sfnt;
@@ -431,18 +432,22 @@ fn extract_one_page(
     let Some(content_bytes) = doc.get_page_content(page_id) else {
         return PageLayout::default();
     };
-    content::extract_page_layout(
+    let link_rects = links::page_link_rects(doc, page_id);
+    let (mut layout, map) = content::extract_page_layout(
         &content_bytes,
         &fonts,
         xobject_refs,
-        forms.xobjects,
-        forms.fonts,
-        forms.images,
-        content::PageLayoutOpts {
-            keep_text,
+        &content::LayoutForms {
+            xobjects: forms.xobjects,
+            fonts: forms.fonts,
+            images: forms.images,
+            link_rects: &link_rects,
             geom: page_geometry(doc, page_id),
         },
-    )
+        keep_text,
+    );
+    links::attach_uri_links(doc, page_id, &mut layout, map);
+    layout
 }
 
 /// Walk up the page tree until we find a `/Resources` dictionary.

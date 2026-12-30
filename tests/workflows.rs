@@ -1,0 +1,323 @@
+//! Guard the GitHub Actions supply-chain policy: SHA pins, Dependabot
+//! coverage for those pins, and least-privilege workflow tokens.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn workflow_files() -> Vec<PathBuf> {
+    let dir = repo_root().join(".github/workflows");
+    let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("workflow dir entry").path())
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("yml" | "yaml")
+            )
+        })
+        .collect();
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "expected workflow files in {}",
+        dir.display()
+    );
+    files
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+fn uses_spec(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.starts_with('#') {
+        return None;
+    }
+    let trimmed = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+    trimmed.strip_prefix("uses:").map(str::trim)
+}
+
+fn split_pin_comment(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once(" # ") {
+        Some((pin, comment)) => (pin.trim(), Some(comment.trim())),
+        None => (spec, None),
+    }
+}
+
+fn is_full_commit_sha(rev: &str) -> bool {
+    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_sha256_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn third_party_pin_ok(pin: &str) -> bool {
+    if pin.starts_with("./") {
+        return true;
+    }
+    if let Some(image) = pin.strip_prefix("docker://") {
+        return image
+            .rsplit_once("@sha256:")
+            .is_some_and(|(_, digest)| is_sha256_digest(digest));
+    }
+    pin.rsplit_once('@')
+        .is_some_and(|(name, rev)| name.contains('/') && is_full_commit_sha(rev))
+}
+
+fn version_comment_ok(comment: &str) -> bool {
+    let Some(rest) = comment.strip_prefix('v') else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    parts.next().is_none()
+        && [major, minor, patch]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn top_level_permissions(text: &str) -> Option<Vec<String>> {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line == "permissions:" {
+            let mut entries = Vec::new();
+            for next in lines {
+                if next.trim().is_empty() || next.trim_start().starts_with('#') {
+                    continue;
+                }
+                if !next.starts_with(' ') && !next.starts_with('\t') {
+                    break;
+                }
+                entries.push(next.trim().to_string());
+            }
+            return Some(entries);
+        }
+        if let Some(rest) = line.strip_prefix("permissions:") {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return Some(vec![format!("inline:{rest}")]);
+            }
+        }
+    }
+    None
+}
+
+fn job_blocks(text: &str) -> Vec<(String, String)> {
+    let mut jobs = Vec::new();
+    let mut in_jobs = false;
+    let mut current_name: Option<String> = None;
+    let mut current_body = String::new();
+
+    for line in text.lines() {
+        if !in_jobs {
+            if line == "jobs:" {
+                in_jobs = true;
+            }
+            continue;
+        }
+        if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
+            break;
+        }
+        if let Some(name) = line.strip_prefix("  ") {
+            if !name.starts_with(' ') && name.ends_with(':') && !name.starts_with('#') {
+                if let Some(prev) = current_name.take() {
+                    jobs.push((prev, std::mem::take(&mut current_body)));
+                }
+                current_name = Some(name.trim_end_matches(':').to_string());
+                continue;
+            }
+        }
+        if current_name.is_some() {
+            current_body.push_str(line);
+            current_body.push('\n');
+        }
+    }
+    if let Some(prev) = current_name {
+        jobs.push((prev, current_body));
+    }
+    jobs
+}
+
+fn job_permission_entries(job_body: &str) -> Option<Vec<String>> {
+    let mut lines = job_body.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == "permissions:" && line.starts_with("    ") {
+            let mut entries = Vec::new();
+            for next in lines {
+                if next.trim().is_empty() || next.trim_start().starts_with('#') {
+                    continue;
+                }
+                if next.starts_with("    ") && !next.starts_with("      ") {
+                    break;
+                }
+                if !next.starts_with(' ') {
+                    break;
+                }
+                entries.push(next.trim().to_string());
+            }
+            return Some(entries);
+        }
+    }
+    None
+}
+
+#[test]
+fn third_party_actions_are_pinned_to_full_commit_shas() {
+    for path in workflow_files() {
+        let text = read(&path);
+        let mut saw_uses = false;
+        for (idx, line) in text.lines().enumerate() {
+            let Some(spec) = uses_spec(line) else {
+                continue;
+            };
+            saw_uses = true;
+            let (pin, comment) = split_pin_comment(spec);
+            assert!(
+                third_party_pin_ok(pin),
+                "{}:{}: `{pin}` must be a full commit SHA (or a local/docker digest pin)",
+                path.display(),
+                idx + 1
+            );
+            if pin.starts_with("./") {
+                continue;
+            }
+            let comment = comment.unwrap_or("");
+            assert!(
+                version_comment_ok(comment),
+                "{}:{}: `{pin}` needs a trailing `# vX.Y.Z` comment, got `{comment}`",
+                path.display(),
+                idx + 1
+            );
+        }
+        assert!(
+            saw_uses,
+            "{}: expected at least one `uses:` step",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn workflows_default_to_contents_read() {
+    for path in workflow_files() {
+        let text = read(&path);
+        let entries = top_level_permissions(&text).unwrap_or_else(|| {
+            panic!("{}: missing top-level `permissions:` block", path.display())
+        });
+        assert_eq!(
+            entries,
+            ["contents: read"],
+            "{}: top-level permissions must be exactly `contents: read`",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn extra_token_scopes_are_granted_per_job() {
+    for path in workflow_files() {
+        let text = read(&path);
+        let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        for (job, body) in job_blocks(&text) {
+            let Some(entries) = job_permission_entries(&body) else {
+                continue;
+            };
+            let writes_contents = entries.iter().any(|e| e == "contents: write");
+            if writes_contents {
+                assert_eq!(
+                    (file, job.as_str()),
+                    ("release.yml", "release"),
+                    "{} job `{job}`: `contents: write` is only for the GitHub release upload",
+                    path.display()
+                );
+            }
+            for entry in &entries {
+                let allowed = matches!(
+                    entry.as_str(),
+                    "contents: read"
+                        | "contents: write"
+                        | "pages: write"
+                        | "id-token: write"
+                        | "actions: read"
+                );
+                assert!(
+                    allowed,
+                    "{} job `{job}`: unexpected permission `{entry}`",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn release_publish_job_stays_read_only() {
+    let path = repo_root().join(".github/workflows/release.yml");
+    let text = read(&path);
+    let jobs = job_blocks(&text);
+    let publish = jobs
+        .iter()
+        .find(|(name, _)| name == "publish")
+        .unwrap_or_else(|| panic!("{}: missing publish job", path.display()));
+    assert!(
+        job_permission_entries(&publish.1).is_none(),
+        "{}: crates.io publish must inherit top-level `contents: read`",
+        path.display()
+    );
+    assert!(
+        publish.1.contains("secrets.CARGO_REGISTRY_TOKEN"),
+        "{}: publish job must keep reading CARGO_REGISTRY_TOKEN from secrets",
+        path.display()
+    );
+
+    let release = jobs
+        .iter()
+        .find(|(name, _)| name == "release")
+        .unwrap_or_else(|| panic!("{}: missing release job", path.display()));
+    let entries = job_permission_entries(&release.1).unwrap_or_else(|| {
+        panic!(
+            "{}: release job needs job-level permissions",
+            path.display()
+        )
+    });
+    assert!(
+        entries.iter().any(|e| e == "contents: write"),
+        "{}: release job needs `contents: write` to upload archives",
+        path.display()
+    );
+}
+
+#[test]
+fn dependabot_covers_github_actions() {
+    let path = repo_root().join(".github/dependabot.yml");
+    let text = read(&path);
+    assert!(
+        text.contains("package-ecosystem: github-actions"),
+        "{}: Dependabot must watch the github-actions ecosystem so SHA pins get updates",
+        path.display()
+    );
+    assert!(
+        text.contains("directory: /"),
+        "{}: github-actions updates must use directory `/`",
+        path.display()
+    );
+}
+
+#[test]
+fn contributing_documents_the_pinning_policy() {
+    let path = repo_root().join("CONTRIBUTING.md");
+    let text = read(&path);
+    assert!(
+        text.contains("full commit SHA") && text.contains("# vX.Y.Z"),
+        "{}: document that Actions are pinned to a full commit SHA with a `# vX.Y.Z` comment",
+        path.display()
+    );
+}
