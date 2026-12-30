@@ -349,7 +349,7 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
             return format!(
                 "{} {}",
                 "#".repeat(level),
-                escape_inline(&strip_heading_prefix(&first_plain))
+                heading_text(&lines[0], &first_plain)
             );
         }
         return escape_paragraph(style_line(&lines[0]));
@@ -357,11 +357,15 @@ fn format_line_block(lines: &[VLine<'_>], page_idx: usize, roles: &RoleMap, medi
     if (2..=3).contains(&lines.len()) {
         let joined = join_plain_lines(lines);
         if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, median) {
-            return format!(
-                "{} {}",
-                "#".repeat(level),
+            let body = if lines.iter().any(|l| {
+                let styled = style_line(l);
+                styled.contains("<sub>") || styled.contains("<sup>")
+            }) {
+                strip_heading_prefix(&join_paragraph(lines))
+            } else {
                 escape_inline(&strip_heading_prefix(&joined))
-            );
+            };
+            return format!("{} {}", "#".repeat(level), body);
         }
     }
     escape_paragraph(join_paragraph(lines))
@@ -386,6 +390,16 @@ fn format_wrapped_list(lines: &[VLine<'_>], starts_item: fn(&str) -> bool) -> St
         start = end;
     }
     items.join("\n")
+}
+
+// Detection stays on the plain text; the rendered title keeps scripts.
+fn heading_text(line: &VLine<'_>, plain: &str) -> String {
+    let styled = style_line(line);
+    if styled.contains("<sub>") || styled.contains("<sup>") {
+        strip_heading_prefix(&styled)
+    } else {
+        escape_inline(&strip_heading_prefix(plain))
+    }
 }
 
 fn join_plain_lines(lines: &[VLine<'_>]) -> String {
@@ -590,7 +604,9 @@ fn script_tags(base: &Span, s: &Span, baseline: f32) -> Option<(&'static str, &'
         || s.space_before
         || s.font_size > size * 0.85
         || (base.y - baseline).abs() > size * 0.1
-        || !(0.15..0.45).contains(&(shift.abs() / size))
+        // TeX subscript drop is ~0.15 em, and coordinate rounding can land a
+        // real script just under that. Same-baseline small type stays below.
+        || !(0.10..0.45).contains(&(shift.abs() / size))
         || gap.abs() > size * 0.35
         || s.text.trim().is_empty()
     {
@@ -831,11 +847,52 @@ fn visual_lines<'a>(spans: &[&'a Span], cols: &[usize]) -> Vec<VLine<'a>> {
             spans: vec![s],
         });
     }
+    rehome_scripts(&mut lines);
     for line in &mut lines {
         line.spans
             .sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(Ordering::Equal));
     }
+    lines.retain(|line| !line.spans.is_empty());
     lines
+}
+
+fn line_font_size(line: &VLine<'_>) -> f32 {
+    line.spans
+        .iter()
+        .map(|s| s.font_size)
+        .fold(0.0f32, f32::max)
+}
+
+/// A raised equation number can sit closer to a superscript than the formula
+/// baseline does, so the first top-to-bottom pass parks the script on the
+/// number. Move it onto the nearer line once every baseline exists.
+fn rehome_scripts(lines: &mut [VLine<'_>]) {
+    let sizes: Vec<f32> = lines.iter().map(line_font_size).collect();
+    let n = lines.len();
+    let mut moved: Vec<Vec<&Span>> = (0..n).map(|_| Vec::new()).collect();
+    for (li, line) in lines.iter().enumerate() {
+        for &s in &line.spans {
+            let mut dest = li;
+            if s.kind == SpanKind::Text && s.font_size <= sizes[li] * 0.85 {
+                let mut best_dy = (line.y - s.y).abs();
+                for (oi, other) in lines.iter().enumerate() {
+                    if oi == li || other.col != line.col {
+                        continue;
+                    }
+                    let thresh = (s.font_size.max(sizes[oi]) * 0.45).max(2.0);
+                    let dy = (other.y - s.y).abs();
+                    if dy < thresh && dy < best_dy {
+                        dest = oi;
+                        best_dy = dy;
+                    }
+                }
+            }
+            moved[dest].push(s);
+        }
+    }
+    for (line, spans) in lines.iter_mut().zip(moved) {
+        line.spans = spans;
+    }
 }
 
 pub(super) fn plain_line(line: &VLine<'_>) -> String {
@@ -1370,10 +1427,65 @@ mod tests {
         let tags = |x, y, size| script_tags(&base, &sp("2", x, y, size), 100.0);
         assert_eq!(tags(6.0, 103.0, 8.0), Some(("<sup>", "</sup>")));
         assert_eq!(tags(6.0, 97.0, 8.0), Some(("<sub>", "</sub>")));
+        // TeX's ~0.15 em subscript drop, including a rounded 0.14996 em miss.
+        assert_eq!(tags(6.0, 98.2005, 8.0), Some(("<sub>", "</sub>")));
         assert_eq!(tags(6.0, 100.0, 8.0), None);
         assert_eq!(tags(6.0, 100.5, 8.0), None);
         assert_eq!(tags(6.0, 103.0, 12.0), None);
         assert_eq!(tags(60.0, 103.0, 8.0), None);
+        // Same-size raised text and a distant footnote marker stay flat.
+        assert_eq!(script_tags(&base, &sp("2", 6.0, 97.0, 12.0), 100.0), None);
+        let mut far = sp("1", 40.0, 97.0, 8.0);
+        far.space_before = true;
+        assert_eq!(script_tags(&base, &far, 100.0), None);
+    }
+
+    #[test]
+    fn superscript_joins_the_formula_rather_than_the_equation_number() {
+        // Equation (3) in sample.pdf: the number sits between the two formula
+        // lines, so a top-to-bottom pass first parks `d` on `(3)`.
+        let md = page_of(vec![
+            sp("P = {(ri, Emb(ri))},", 80.0, 626.0, 10.91),
+            sp("(3)", 200.0, 616.87, 10.91),
+            sp("d", 160.0, 612.35, 7.97),
+            sp("Emb(ri) ∈ R", 100.0, 607.84, 10.91),
+        ]);
+        assert!(md.contains("Emb(ri) ∈ R<sup>d</sup>"), "{md}");
+        assert!(!md.contains("d(3)"), "{md}");
+        assert!(!md.contains("<sup>d</sup>(3)"), "{md}");
+    }
+
+    #[test]
+    fn headings_keep_script_tags() {
+        let md = page_of(vec![
+            sp("Prompt for LLM", 20.0, 700.0, 14.0),
+            sp("gen", 118.0, 698.4, 9.0),
+            sp(
+                "Body copy that is long enough to stay a paragraph under the heading.",
+                20.0,
+                670.0,
+                10.0,
+            ),
+        ]);
+        assert!(md.contains("LLM<sub>gen</sub>"), "{md}");
+        assert!(!md.contains("LLMgen"), "{md}");
+        assert!(
+            md.lines()
+                .any(|l| l.starts_with('#') && l.contains("<sub>")),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn same_baseline_small_digits_are_not_scripts() {
+        let md = page_of(vec![
+            sp("H", 20.0, 700.0, 12.0),
+            sp("2", 26.0, 700.0, 8.0),
+            sp("O in 2026", 32.0, 700.0, 12.0),
+        ]);
+        assert!(!md.contains("<sub>"), "{md}");
+        assert!(!md.contains("<sup>"), "{md}");
+        assert!(md.contains("H2O in 2026"), "{md}");
     }
 
     #[test]
