@@ -13,6 +13,45 @@ cargo run --release --bin profile --features dev-harness
 cargo run --release --bin quality --features dev-harness -- audit tests/fixtures/sample.pdf
 ```
 
+## Fuzzing
+
+`fuzz/` is a separate cargo-fuzz crate. It is not a workspace member of
+the library, it is excluded from `cargo package`, and it does not add
+anything to `[dependencies]`. Nightly Rust and `cargo-fuzz` are required:
+
+```sh
+rustup toolchain install nightly
+cargo +nightly install cargo-fuzz
+cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+# Image extraction of `sample.pdf` writes tens of megabytes of PNG, and ASan
+# makes that several seconds, so this target needs a longer timeout.
+cargo +nightly fuzz run convert_images -- -max_len=65536 -timeout=30 -rss_limit_mb=2048
+cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cff -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+cargo +nightly fuzz run cmap -- -max_len=65536 -timeout=5 -rss_limit_mb=2048
+```
+
+`convert` feeds arbitrary bytes to `convert_pdf_to_markdown` with default
+options. `convert_images` does the same with page breaks and image
+extraction enabled. `sfnt`, `cff`, and `cmap` call the TrueType/OpenType
+`cmap` reader, the CFF charset parser, and the ToUnicode / Encoding CMap
+parsers on raw bytes. Seed files live in `fuzz/corpus/<target>/` and include
+`tests/fixtures/sample.pdf` plus a few small hand-built inputs. libFuzzer
+writes newly discovered cases next to those seeds; only files named
+`seed-*` are committed.
+
+A crash, timeout, or OOM is saved under `fuzz/artifacts/<target>/`.
+Reproduce and shrink it with:
+
+```sh
+cargo +nightly fuzz run convert fuzz/artifacts/convert/crash-<hash>
+cargo +nightly fuzz tmin convert fuzz/artifacts/convert/crash-<hash>
+```
+
+Malformed PDFs must return `PdfError` or degrade; they must not panic,
+hang, or allocate without bound. After a fix, add a regression test with
+the minimized bytes under the normal `cargo test` suite.
+
 ## First contribution
 
 1. Start with an open [good first issue](https://github.com/colesmcintosh/pdfmd/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)

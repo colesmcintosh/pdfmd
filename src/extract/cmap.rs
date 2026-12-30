@@ -351,9 +351,10 @@ fn take_cid(tokens: &[Token], i: &mut usize) -> Option<u32> {
     while let Some(tok) = tokens.get(*i) {
         match tok {
             Token::Number(n) if *n >= 0 => {
-                let cid = *n as u32;
                 *i += 1;
-                return Some(cid);
+                // A CID wider than u32 is not a usable mapping. Stop the
+                // block rather than truncating into a different character.
+                return u32::try_from(*n).ok();
             }
             Token::Keyword(_) => return None,
             _ => *i += 1,
@@ -486,7 +487,7 @@ fn add_to_last_u16(bytes: &mut [u8], offset: u32) {
         return;
     }
     let n = bytes.len();
-    let last = u16::from_be_bytes([bytes[n - 2], bytes[n - 1]]) as u32 + offset;
+    let last = (u16::from_be_bytes([bytes[n - 2], bytes[n - 1]]) as u32).wrapping_add(offset);
     let last = (last & 0xFFFF) as u16;
     let new_bytes = last.to_be_bytes();
     bytes[n - 2] = new_bytes[0];
@@ -1023,6 +1024,19 @@ mod tests {
         assert_eq!(cmap.lookup(0x0012), Some(22));
         assert!(cmap.lookup(0x0003).is_none());
         assert!(!cmap.is_empty());
+    }
+
+    #[test]
+    fn parse_encoding_skips_cid_wider_than_u32() {
+        let src = b"\
+            1 begincidchar
+            <0001> 4294967296
+            <0002> 11
+            endcidchar
+        ";
+        let cmap = parse_encoding(src);
+        assert!(cmap.lookup(0x0001).is_none());
+        assert!(cmap.lookup(0x0002).is_none());
     }
 
     #[test]

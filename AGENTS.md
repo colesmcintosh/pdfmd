@@ -31,6 +31,7 @@ src/util.rs       parallel_map (std::thread::scope worker pool)
 src/bin/          profile.rs, opendataloader.rs, quality.rs — dev harnesses (`dev-harness`)
 python/           ctypes bindings over src/ffi.rs, CLI, packaging, tests
 tests/            integration + CLI + real fixtures only
+fuzz/             cargo-fuzz crate (nightly; not a workspace member)
 ```
 
 Public surface stays small: `convert_pdf_to_markdown`, `ConvertOptions`,
@@ -58,6 +59,8 @@ cargo llvm-cov --summary-only --ignore-filename-regex 'src/bin/'
 cargo run --release --bin profile --features dev-harness
 cargo build --release && \
   python -m unittest discover -s python/tests # Python bindings
+cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5
+cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5
 ```
 
 Run `fmt`, `clippy`, `test --all-targets --all-features`, `test --doc`,
@@ -86,6 +89,11 @@ docs.rs surface complete.
   required.
 - **One error type.** Everything flows through `pdf::PdfError`. Don't
   introduce a second.
+- **Fuzz crate stays isolated.** `fuzz/` is its own cargo-fuzz workspace.
+  Do not add it to a root `[workspace]`, do not list `libfuzzer-sys` on
+  the library, and keep `fuzz/**` in `Cargo.toml` `exclude`. The library
+  `fuzzing` feature only exposes parser entry points for those targets
+  and stays off by default. How to run it is in `CONTRIBUTING.md`.
 
 ## Hot-path discipline
 

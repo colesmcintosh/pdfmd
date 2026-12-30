@@ -39,8 +39,11 @@ pub fn parse(data: &[u8]) -> Option<CffMaps> {
 
     let top = parse_dict(top_dicts.items.first().copied().unwrap_or(&[]))?;
     let cid_keyed = top.contains_key(&op(12, 30));
-    let charstrings_off = top.get(&op(0, 17)).and_then(|v| v.first().copied())? as usize;
-    let (charstrings, _) = parse_index(data, charstrings_off)?;
+    let charstrings_off = top.get(&op(0, 17)).and_then(|v| v.first().copied())?;
+    if charstrings_off < 0 {
+        return None;
+    }
+    let (charstrings, _) = parse_index(data, charstrings_off as usize)?;
     let n_glyphs = charstrings.items.len();
     if n_glyphs == 0 || n_glyphs > MAX_GLYPHS {
         return None;
@@ -117,7 +120,9 @@ fn parse_index(data: &[u8], pos: usize) -> Option<(Index<'_>, usize)> {
         if a > b || b > data_len {
             return None;
         }
-        items.push(&data[p + a..p + b]);
+        let start = p.checked_add(a)?;
+        let end = p.checked_add(b)?;
+        items.push(data.get(start..end)?);
     }
     Some((Index { items }, data_end))
 }
@@ -820,6 +825,21 @@ mod tests {
         assert!(parse(&[1, 0, 4]).is_none());
         let mut cff = minimal_name_keyed_cff(&[34]);
         cff.truncate(8);
+        assert!(parse(&cff).is_none());
+    }
+
+    #[test]
+    fn negative_charstrings_offset_returns_none() {
+        let mut cff = minimal_name_keyed_cff(&[34]);
+        // Top DICT stores CharStrings as a 5-byte `29 <i32>` operand.
+        let marker = cff
+            .windows(1)
+            .enumerate()
+            .rev()
+            .find(|(_, w)| w[0] == 29)
+            .map(|(i, _)| i)
+            .expect("encoded CharStrings offset");
+        cff[marker + 1..marker + 5].copy_from_slice(&(-1i32).to_be_bytes());
         assert!(parse(&cff).is_none());
     }
 

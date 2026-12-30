@@ -24,6 +24,29 @@ pub(crate) use content::IMAGE_MARK;
 pub use layout::PageLayout;
 pub(crate) use structure::RoleMap;
 
+/// Parsers the cargo-fuzz crate calls directly. Compiled only with the
+/// `fuzzing` feature, which the `fuzz/` crate enables.
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_api {
+    /// Reverse a TrueType / OpenType `cmap` into GID → Unicode.
+    pub fn sfnt_gid_to_unicode(data: &[u8]) {
+        let _ = super::sfnt::gid_to_unicode(data);
+        let _ = super::sfnt::table(data, b"cmap");
+        let _ = super::sfnt::table(data, b"CFF ");
+    }
+
+    /// Parse a CFF charset (name-keyed Unicode or CID-keyed GID → CID).
+    pub fn cff_parse(data: &[u8]) {
+        let _ = super::cff::parse(data);
+    }
+
+    /// Parse a ToUnicode CMap and a Type 0 `/Encoding` CMap.
+    pub fn cmap_parse(data: &[u8]) {
+        let _ = super::cmap::parse(data);
+        let _ = super::cmap::parse_encoding(data);
+    }
+}
+
 use content::{page_font_refs, ImageFilenames, PageFonts};
 use font::PdfFont;
 use image::{extract_image, page_xobject_refs};
@@ -1428,5 +1451,18 @@ endobj
             Object::Array(vec![Object::Integer(0), Object::Integer(0)]),
         );
         assert!(parse_box(&doc, short.get(b"MediaBox").unwrap()).is_none());
+    }
+}
+
+#[cfg(all(test, feature = "fuzzing"))]
+mod fuzz_api_tests {
+    #[test]
+    fn fuzz_api_accepts_empty_and_truncated_input() {
+        super::fuzz_api::sfnt_gid_to_unicode(&[]);
+        super::fuzz_api::sfnt_gid_to_unicode(&[0, 1, 0, 0]);
+        super::fuzz_api::cff_parse(&[]);
+        super::fuzz_api::cff_parse(&[1, 0, 4, 1]);
+        super::fuzz_api::cmap_parse(&[]);
+        super::fuzz_api::cmap_parse(b"1 beginbfchar <41> <0041> endbfchar");
     }
 }
