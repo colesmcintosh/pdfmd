@@ -41,28 +41,33 @@ stays for callers built against the older signature. The Python package
 re-exports that same surface as
 `convert`, `convert_file`, `convert_many`, `ConvertResult`, `Image`,
 `PdfError`, and `library_path`, with `pdfmd/__main__.py` as the CLI
-behind `python -m pdfmd` and the wheel's `pdfmd` script.
+behind `python -m pdfmd` and the wheel's `pdfmd` script. The package
+ships `py.typed` and inline annotations for that surface.
 
 ## Commands
 
 ```sh
 cargo build --release                         # LTO release binary
 cargo test --all-targets --all-features       # full suite, including harnesses
+cargo test --doc --all-features               # public API examples
 cargo fmt --all --check                       # CI gate
 cargo clippy --all-targets --all-features -- -D warnings
 RUSTFLAGS="-D warnings" cargo build           # what CI compiles with
+RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
 cargo llvm-cov --summary-only --ignore-filename-regex 'src/bin/'
 cargo run --release --bin profile --features dev-harness
 cargo build --release && \
   python -m unittest discover -s python/tests # Python bindings
 ```
 
-Run `fmt`, `clippy`, and `test --all-targets --all-features` before
-pushing. CI runs that trio on Ubuntu for every PR, plus `cargo test
---locked --all-targets --all-features` on the `rust-version` in
-`Cargo.toml`. macOS and Windows tests run on `main`. `--all-features`
-compiles the dev harnesses. `cargo package --locked` is the
-publish-tarball check.
+Run `fmt`, `clippy`, `test --all-targets --all-features`, `test --doc`,
+and `cargo doc --all-features --no-deps` before pushing. CI runs that
+set on Ubuntu for every PR, plus `cargo test --locked --all-targets
+--all-features` and the doctests on the `rust-version` in `Cargo.toml`.
+macOS and Windows tests run on `main`. `--all-features` compiles the
+dev harnesses. `cargo package --locked` is the publish-tarball check.
+`#![warn(missing_docs)]` plus `RUSTDOCFLAGS="-D warnings"` keep the
+docs.rs surface complete.
 
 ## Hard rules
 

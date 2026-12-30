@@ -21,7 +21,7 @@ import concurrent.futures
 import ctypes
 import os
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Union
+from typing import Any, Iterable, Iterator, List, Optional, Union
 
 from . import _binding
 
@@ -36,7 +36,7 @@ __all__ = [
     "__version__",
 ]
 
-StrPath = Union[str, "os.PathLike[str]"]
+StrPath = Union[str, os.PathLike[str]]
 Data = Union[bytes, bytearray, memoryview]
 Source = Union[StrPath, Data]
 """One input to :func:`convert_many`: a path, or the bytes of a PDF."""
@@ -55,11 +55,14 @@ class Image:
 
     __slots__ = ("filename", "data")
 
+    filename: str
+    """``img-NNN.ext``, matching the link already in the Markdown."""
+    data: bytes
+    """Encoded file bytes — JPEG, JPEG 2000, or PNG."""
+
     def __init__(self, filename: str, data: bytes) -> None:
         self.filename = filename
-        """``img-NNN.ext``, matching the link already in the Markdown."""
         self.data = data
-        """Encoded file bytes — JPEG, JPEG 2000, or PNG."""
 
     def __repr__(self) -> str:
         return f"Image(filename={self.filename!r}, {len(self.data)} bytes)"
@@ -76,6 +79,11 @@ class ConvertResult:
     """
 
     __slots__ = ("markdown", "images", "empty_pages", "page_count")
+
+    markdown: str
+    images: List[Image]
+    empty_pages: List[int]
+    page_count: int
 
     def __init__(
         self,
@@ -104,7 +112,7 @@ class ConvertResult:
         """
         target = Path(directory)
         target.mkdir(parents=True, exist_ok=True)
-        written = []
+        written: List[Path] = []
         for image in self.images:
             path = target / image.filename
             path.write_bytes(image.data)
@@ -117,12 +125,12 @@ def library_path() -> Path:
     return _binding.library_path()
 
 
-def _buffer(pointer, length: int) -> bytes:
+def _buffer(pointer: Any, length: int) -> bytes:
     return ctypes.string_at(pointer, length) if length else b""
 
 
 def convert(
-    data: Union[bytes, bytearray, memoryview],
+    data: Data,
     *,
     page_breaks: bool = False,
     image_dir: Optional[str] = None,
@@ -250,9 +258,13 @@ def convert_many(
 
 
 def _version() -> str:
-    return _binding.library().pdfmd_version().decode("utf-8")
+    raw: object = _binding.library().pdfmd_version()
+    if not isinstance(raw, bytes):
+        raise OSError("pdfmd_version returned no version")
+    return raw.decode("utf-8")
 
 
+__version__: str
 try:
     __version__ = _version()
 except (ImportError, OSError):  # pragma: no cover - library missing at import
