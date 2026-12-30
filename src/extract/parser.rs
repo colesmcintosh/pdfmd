@@ -26,6 +26,8 @@ pub struct Parser<'a> {
     pos: usize,
     /// `/MCID` captured from the last skipped `<< >>` dict, consumed by `BDC`.
     pub pending_mcid: Option<u32>,
+    /// `/ActualText` from the last skipped dict, already decoded to Unicode.
+    pub pending_actual_text: Option<String>,
 }
 
 #[derive(Debug)]
@@ -51,6 +53,7 @@ impl<'a> Parser<'a> {
             bytes,
             pos: 0,
             pending_mcid: None,
+            pending_actual_text: None,
         }
     }
 
@@ -253,21 +256,231 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut depth: i32 = 1;
         while depth > 0 && self.pos < self.bytes.len() {
-            if self.bytes[self.pos..].starts_with(b"<<") {
-                depth += 1;
-                self.pos += 2;
-            } else if self.bytes[self.pos..].starts_with(b">>") {
-                depth -= 1;
-                self.pos += 2;
-            } else {
-                self.pos += 1;
+            match self.bytes[self.pos] {
+                b'(' => {
+                    self.pos += 1;
+                    skip_literal_string(self.bytes, &mut self.pos);
+                }
+                b'<' if self.bytes.get(self.pos + 1) == Some(&b'<') => {
+                    depth += 1;
+                    self.pos += 2;
+                }
+                b'<' => {
+                    self.pos += 1;
+                    skip_hex_string(self.bytes, &mut self.pos);
+                }
+                b'>' if self.bytes.get(self.pos + 1) == Some(&b'>') => {
+                    depth -= 1;
+                    self.pos += 2;
+                }
+                b'%' => skip_comment(self.bytes, &mut self.pos),
+                _ => self.pos += 1,
             }
         }
-        if let Some(mcid) = find_mcid(&self.bytes[start..self.pos]) {
-            self.pending_mcid = Some(mcid);
+        let dict = &self.bytes[start..self.pos];
+        self.pending_mcid = find_mcid(dict);
+        self.pending_actual_text = find_actual_text(dict);
+    }
+}
+
+fn skip_literal_string(bytes: &[u8], pos: &mut usize) {
+    let mut depth: i32 = 1;
+    while let Some(&b) = bytes.get(*pos) {
+        match b {
+            b'(' => {
+                depth += 1;
+                *pos += 1;
+            }
+            b')' => {
+                depth -= 1;
+                *pos += 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            b'\\' => {
+                *pos += 1;
+                if *pos < bytes.len() {
+                    *pos += 1;
+                }
+            }
+            _ => *pos += 1,
         }
     }
 }
+
+fn skip_hex_string(bytes: &[u8], pos: &mut usize) {
+    while let Some(&b) = bytes.get(*pos) {
+        *pos += 1;
+        if b == b'>' {
+            return;
+        }
+    }
+}
+
+fn skip_comment(bytes: &[u8], pos: &mut usize) {
+    while let Some(&b) = bytes.get(*pos) {
+        *pos += 1;
+        if b == b'\n' || b == b'\r' {
+            return;
+        }
+    }
+}
+
+fn find_actual_text(bytes: &[u8]) -> Option<String> {
+    let needle = b"/ActualText";
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                i += 1;
+                skip_literal_string(bytes, &mut i);
+            }
+            b'<' if bytes.get(i + 1) != Some(&b'<') => {
+                i += 1;
+                skip_hex_string(bytes, &mut i);
+            }
+            b'%' => skip_comment(bytes, &mut i),
+            _ if bytes[i..].starts_with(needle) && name_boundary(bytes, i + needle.len()) => {
+                let mut j = i + needle.len();
+                while j < bytes.len() && is_ws(bytes[j]) {
+                    j += 1;
+                }
+                let raw = parse_pdf_string(bytes, &mut j)?;
+                return Some(decode_pdf_text_string(&raw));
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn name_boundary(bytes: &[u8], i: usize) -> bool {
+    match bytes.get(i) {
+        None => true,
+        Some(&b) => is_ws_or_delim(b),
+    }
+}
+
+fn parse_pdf_string(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
+    match bytes.get(*pos).copied()? {
+        b'(' => {
+            *pos += 1;
+            let start = *pos;
+            let mut depth: i32 = 1;
+            let mut has_escape = false;
+            while let Some(&b) = bytes.get(*pos) {
+                match b {
+                    b'(' => {
+                        depth += 1;
+                        *pos += 1;
+                    }
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let raw = &bytes[start..*pos];
+                            *pos += 1;
+                            return Some(if has_escape {
+                                unescape_literal(raw)
+                            } else {
+                                raw.to_vec()
+                            });
+                        }
+                        *pos += 1;
+                    }
+                    b'\\' => {
+                        has_escape = true;
+                        *pos += 1;
+                        if *pos < bytes.len() {
+                            *pos += 1;
+                        }
+                    }
+                    _ => *pos += 1,
+                }
+            }
+            Some(bytes[start..].to_vec())
+        }
+        b'<' if bytes.get(*pos + 1) != Some(&b'<') => {
+            *pos += 1;
+            let start = *pos;
+            while let Some(&b) = bytes.get(*pos) {
+                if b == b'>' {
+                    break;
+                }
+                *pos += 1;
+            }
+            let raw = decode_hex(&bytes[start..*pos]);
+            if bytes.get(*pos) == Some(&b'>') {
+                *pos += 1;
+            }
+            Some(raw)
+        }
+        _ => None,
+    }
+}
+
+/// PDF text string: UTF-16BE with BOM, otherwise PDFDocEncoding.
+fn decode_pdf_text_string(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if let Some(ch) = pdf_doc_char(b) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn pdf_doc_char(byte: u8) -> Option<char> {
+    let cp = PDF_DOC_ENCODING[byte as usize];
+    if cp == 0 && byte != 0 {
+        None
+    } else {
+        char::from_u32(u32::from(cp))
+    }
+}
+
+/// ISO 32000 PDFDocEncoding. `0` marks an undefined code except for NUL.
+const PDF_DOC_ENCODING: [u16; 256] = [
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // 00
+    0x0000, 0x0009, 0x000A, 0x0000, 0x0000, 0x000D, 0x0000, 0x0000, // 08
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, // 10
+    0x02D8, 0x02C7, 0x02C6, 0x02D9, 0x02DD, 0x02DB, 0x02DA, 0x02DC, // 18
+    0x0020, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0026, 0x0027, // 20
+    0x0028, 0x0029, 0x002A, 0x002B, 0x002C, 0x002D, 0x002E, 0x002F, // 28
+    0x0030, 0x0031, 0x0032, 0x0033, 0x0034, 0x0035, 0x0036, 0x0037, // 30
+    0x0038, 0x0039, 0x003A, 0x003B, 0x003C, 0x003D, 0x003E, 0x003F, // 38
+    0x0040, 0x0041, 0x0042, 0x0043, 0x0044, 0x0045, 0x0046, 0x0047, // 40
+    0x0048, 0x0049, 0x004A, 0x004B, 0x004C, 0x004D, 0x004E, 0x004F, // 48
+    0x0050, 0x0051, 0x0052, 0x0053, 0x0054, 0x0055, 0x0056, 0x0057, // 50
+    0x0058, 0x0059, 0x005A, 0x005B, 0x005C, 0x005D, 0x005E, 0x005F, // 58
+    0x0060, 0x0061, 0x0062, 0x0063, 0x0064, 0x0065, 0x0066, 0x0067, // 60
+    0x0068, 0x0069, 0x006A, 0x006B, 0x006C, 0x006D, 0x006E, 0x006F, // 68
+    0x0070, 0x0071, 0x0072, 0x0073, 0x0074, 0x0075, 0x0076, 0x0077, // 70
+    0x0078, 0x0079, 0x007A, 0x007B, 0x007C, 0x007D, 0x007E, 0x0000, // 78
+    0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044, // 80
+    0x2039, 0x203A, 0x2212, 0x2030, 0x201E, 0x201C, 0x201D, 0x2018, // 88
+    0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141, 0x0152, 0x0160, // 90
+    0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E, 0x0000, // 98
+    0x20AC, 0x00A1, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7, // A0
+    0x00A8, 0x00A9, 0x00AA, 0x00AB, 0x00AC, 0x0000, 0x00AE, 0x00AF, // A8
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7, // B0
+    0x00B8, 0x00B9, 0x00BA, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x00BF, // B8
+    0x00C0, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5, 0x00C6, 0x00C7, // C0
+    0x00C8, 0x00C9, 0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF, // C8
+    0x00D0, 0x00D1, 0x00D2, 0x00D3, 0x00D4, 0x00D5, 0x00D6, 0x00D7, // D0
+    0x00D8, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DD, 0x00DE, 0x00DF, // D8
+    0x00E0, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7, // E0
+    0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF, // E8
+    0x00F0, 0x00F1, 0x00F2, 0x00F3, 0x00F4, 0x00F5, 0x00F6, 0x00F7, // F0
+    0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD, 0x00FE, 0x00FF, // F8
+];
 
 fn find_mcid(bytes: &[u8]) -> Option<u32> {
     let needle = b"/MCID";
@@ -466,6 +679,137 @@ mod tests {
             }
         }
         assert_eq!(p.pending_mcid, None);
+    }
+
+    #[test]
+    fn skip_dict_captures_actual_text_pdfdoc_and_utf16() {
+        let mut p = Parser::new(b"/Span << /ActualText (fi) >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("fi"));
+
+        let mut p = Parser::new(b"/Span << /ActualText <FEFF03B103C0> >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("\u{03B1}\u{03C0}"));
+    }
+
+    #[test]
+    fn skip_dict_keeps_going_when_actual_text_contains_gt() {
+        let toks = ops(b"<</ActualText (a>>b)>> 7 Tj");
+        assert_eq!(toks, ["num:7", "op:Tj"]);
+        let mut p = Parser::new(b"<</ActualText (a>>b)>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("a>>b"));
+    }
+
+    #[test]
+    fn pdfdoc_encoding_maps_high_bytes_and_skips_undefined() {
+        assert_eq!(
+            decode_pdf_text_string(&[0x80, b'A', 0xA0]),
+            "\u{2022}A\u{20AC}"
+        );
+        assert_eq!(decode_pdf_text_string(&[0x18]), "\u{02D8}");
+        assert_eq!(decode_pdf_text_string(&[0x7F, 0xAD]), "");
+        assert_eq!(decode_pdf_text_string(&[0x00]), "\0");
+        assert_eq!(
+            decode_pdf_text_string(&[0xFE, 0xFF, 0xD8, 0x3D, 0xDE, 0x00]),
+            "\u{1F600}"
+        );
+        assert_eq!(decode_pdf_text_string(&[0xFE, 0xFF, 0x00]), "");
+    }
+
+    #[test]
+    fn skip_dict_reads_escaped_and_hex_actual_text() {
+        let mut p = Parser::new(b"<</ActualText (f\\151)>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("fi"));
+
+        let mut p = Parser::new(b"<</ActualText /NotAString >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text, None);
+    }
+
+    #[test]
+    fn skip_dict_ignores_actual_text_inside_strings_and_comments() {
+        let mut p =
+            Parser::new(b"<</K (/ActualText (nope)) /ActualText (yes) % /ActualText (no)\n>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn skip_dict_handles_hex_strings_nested_dicts_and_unterminated_input() {
+        let toks = ops(b"<</K <4142> /N <</ActualText (z)>> >> 3 Tj");
+        assert_eq!(toks, ["num:3", "op:Tj"]);
+        let mut p = Parser::new(b"<</ActualText (hi)");
+        assert_eq!(describe(&p.next_token()), "eof");
+        let mut p = Parser::new(b"<</ActualText (unterminated");
+        let _ = p.next_token();
+        let mut p = Parser::new(b"<</K <AB");
+        let _ = p.next_token();
+        let mut p = Parser::new(b"<</ActualText (a\\)b)>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("a)b"));
+        let mut p = Parser::new(b"<</ActualText(nested(parens))>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text.as_deref(), Some("nested(parens)"));
+        // `/ActualText` as a prefix of a longer name is ignored.
+        let mut p = Parser::new(b"<</ActualTextFoo (no)>> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_actual_text, None);
     }
 
     #[test]
