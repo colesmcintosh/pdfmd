@@ -2491,6 +2491,51 @@ fn sample_pdf_converts_bullet_lists_and_escapes_prompts() {
     );
 }
 
+#[test]
+fn sample_pdf_rejoins_wrapped_hyphens_compounds_and_urls() {
+    let md = convert_sample_pdf();
+    for needle in [
+        "Density-Based",
+        "DB-SCAN",
+        "Self-Consistency",
+        "Vec-CISC",
+        "2025-10-20",
+        "inference-time reasoning involves",
+        "min-centroid records",
+        "Efficient test-time scaling",
+        "https://ai.meta.com/blog/meta-llama-3-1/",
+        "https://huggingface.co/mistralai/Mistral-7B-v0.1",
+        "https://huggingface.co/meta-llama/Llama-3.3-70B-Instruct",
+        "https://openai.com/index/gpt-4o-mini-advancing-cost-efficient-intelligence/",
+        "https://platform.openai.com/docs/models/text-embedding-3-small",
+    ] {
+        assert!(
+            md.contains(needle),
+            "missing `{needle}` in sample.pdf output"
+        );
+    }
+    for broken in [
+        "Density- Based",
+        "DB- SCAN",
+        "Self- Consistency",
+        "Vec- CISC",
+        "2025-10- 20",
+        "inferencetime",
+        "mincentroid",
+        "testtime",
+        "https://ai.meta. com/",
+        "https:// huggingface.co/",
+        "meta-llama/ Llama-3.3",
+        "openai.com/index/ gpt-4o-mini",
+        "docs/models/ text-embedding-3-small",
+    ] {
+        assert!(
+            !md.contains(broken),
+            "wrapped join still produced `{broken}`"
+        );
+    }
+}
+
 // ============================================================================
 // 8. SMALL REDISTRIBUTABLE FIXTURES BEYOND `sample.pdf`
 // ============================================================================
