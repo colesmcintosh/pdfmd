@@ -53,10 +53,32 @@ pub(super) fn read_xref_chain(
         }
         visited.insert(current, ());
 
-        let trailer = if at_keyword(bytes, current as usize, b"xref") {
-            read_classic_xref(bytes, current as usize, &mut entries)?
+        let at = usize::try_from(current)
+            .map_err(|_| PdfError::BadXref("xref offset overflow".into()))?;
+        let trailer = if at_keyword(bytes, at, b"xref") {
+            let mut section = BTreeMap::new();
+            let trailer = read_classic_xref(bytes, at, &mut section)?;
+            // Hybrid-reference files hide compressed objects in a companion
+            // xref stream. Classic tables mark those ids free, so the stream
+            // has to overlay them or the objects disappear. Overlay only
+            // this section, and only onto free rows: ISO 32000 looks in the
+            // table first, and a newer revision must keep its own entries.
+            if let Some(stm) = trailer
+                .get(b"XRefStm")
+                .and_then(Object::as_integer)
+                .filter(|n| *n > 0)
+            {
+                let stm = stm as u64;
+                if visited.insert(stm, ()).is_none() {
+                    if let Ok(stm_at) = usize::try_from(stm) {
+                        overlay_xref_stream(bytes, stm_at, &mut section);
+                    }
+                }
+            }
+            merge_section(&mut entries, section);
+            trailer
         } else {
-            read_xref_stream(bytes, current as usize, &mut entries)?
+            read_xref_stream(bytes, at, &mut entries)?
         };
 
         // Earliest occurrence wins for incremental updates: the entry from
@@ -85,7 +107,9 @@ pub(super) fn read_xref_chain(
 }
 
 fn at_keyword(bytes: &[u8], at: usize, kw: &[u8]) -> bool {
-    bytes.get(at..at + kw.len()).is_some_and(|w| w == kw)
+    at.checked_add(kw.len())
+        .and_then(|end| bytes.get(at..end))
+        .is_some_and(|w| w == kw)
 }
 
 fn read_classic_xref(
@@ -112,6 +136,9 @@ fn read_classic_xref(
         // check below would still catch it, but only after iterating
         // billions of times. Bound by the remaining bytes up front, and
         // refuse subsection bases that would overflow when added to count.
+        if p.pos > bytes.len() {
+            return Err(PdfError::BadXref("xref subsection past EOF".into()));
+        }
         let bytes_remaining = (bytes.len() - p.pos) as u64;
         if (count as u64) * 20 > bytes_remaining {
             return Err(PdfError::BadXref(format!(
@@ -155,6 +182,45 @@ fn read_classic_xref(
     match trailer {
         Object::Dictionary(d) => Ok(d),
         _ => Err(PdfError::BadXref("trailer is not a dictionary".into())),
+    }
+}
+
+fn object_range(n: u32) -> std::ops::RangeInclusive<ObjectId> {
+    ObjectId(n, 0)..=ObjectId(n, u16::MAX)
+}
+
+fn merge_section(
+    entries: &mut BTreeMap<ObjectId, XrefEntry>,
+    section: BTreeMap<ObjectId, XrefEntry>,
+) {
+    for (id, entry) in section {
+        if entries.range(object_range(id.0)).next().is_some() {
+            continue;
+        }
+        entries.insert(id, entry);
+    }
+}
+
+fn overlay_xref_stream(bytes: &[u8], at: usize, section: &mut BTreeMap<ObjectId, XrefEntry>) {
+    let mut overlay = BTreeMap::new();
+    if read_xref_stream(bytes, at, &mut overlay).is_err() {
+        return;
+    }
+    for (id, entry) in overlay {
+        let rows: Vec<(ObjectId, XrefEntry)> = section
+            .range(object_range(id.0))
+            .map(|(key, value)| (*key, *value))
+            .collect();
+        if rows
+            .iter()
+            .any(|(_, existing)| !matches!(existing, XrefEntry::Free))
+        {
+            continue;
+        }
+        for (key, _) in rows {
+            section.remove(&key);
+        }
+        section.insert(id, entry);
     }
 }
 
@@ -483,5 +549,38 @@ mod tests {
         read_xref_stream(bytes, 0, &mut out).unwrap();
         assert!(out.contains_key(&ObjectId(0, 0)));
         assert!(!out.contains_key(&ObjectId(5, 0)));
+    }
+
+    #[test]
+    fn hybrid_xrefstm_overlays_free_classic_entries() {
+        let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
+        let mut out = BTreeMap::new();
+        out.insert(ObjectId(0, 65535), XrefEntry::Free);
+        overlay_xref_stream(&bytes, 0, &mut out);
+        assert_eq!(
+            format!("{:?}", out[&ObjectId(0, 0)]),
+            "Compressed { stream_obj: 9, index: 0 }",
+        );
+        assert!(!out.contains_key(&ObjectId(0, 65535)));
+    }
+
+    #[test]
+    fn hybrid_xrefstm_keeps_a_live_classic_entry() {
+        let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
+        let mut out = BTreeMap::new();
+        out.insert(ObjectId(0, 0), XrefEntry::Uncompressed { offset: 40 });
+        overlay_xref_stream(&bytes, 0, &mut out);
+        assert_eq!(
+            format!("{:?}", out[&ObjectId(0, 0)]),
+            "Uncompressed { offset: 40 }",
+        );
+    }
+
+    #[test]
+    fn startxref_offset_overflow_does_not_panic() {
+        let err = Document::load(b"%PDF-1.4\nstartxref\n18446744073709551615\n%%EOF\n")
+            .err()
+            .expect("expected Err");
+        assert!(matches!(err, PdfError::BadXref(_) | PdfError::BadObject(_)));
     }
 }

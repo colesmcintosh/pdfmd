@@ -144,8 +144,11 @@ impl<'a> Document<'a> {
         // the surrounding objects to already exist when we expand them.
         let mut objects: HashMap<ObjectId, Object> = HashMap::with_capacity(xref.len());
         let mut compressed: Vec<(ObjectId, u32, u32)> = Vec::new();
+        let mut xref = xref.clone();
+        let window_budget = std::cell::Cell::new(WINDOW_BUDGET);
         let length_cache = std::cell::RefCell::new(HashMap::new());
-        for (id, entry) in xref {
+        let mut corrected = Vec::new();
+        for (id, entry) in &xref {
             match *entry {
                 XrefEntry::Free => {}
                 XrefEntry::Uncompressed { offset } => {
@@ -153,18 +156,40 @@ impl<'a> Document<'a> {
                         resolve_indirect_length_cached(
                             &mut length_cache.borrow_mut(),
                             bytes,
-                            xref,
+                            &xref,
                             length_id,
+                            !scanned,
+                            &window_budget,
                         )
                     };
-                    if let Some(obj) = parse_at(bytes, offset as usize, *id, &resolve_length) {
+                    if let Some((obj, actual)) = parse_at(
+                        bytes,
+                        offset as usize,
+                        *id,
+                        &resolve_length,
+                        !scanned,
+                        &window_budget,
+                    ) {
                         objects.insert(*id, obj);
+                        if actual as u64 != offset {
+                            corrected.push((*id, actual as u64));
+                        }
                     }
                 }
                 XrefEntry::Compressed { stream_obj, index } => {
                     compressed.push((*id, stream_obj, index));
                 }
             }
+        }
+        for (id, offset) in corrected {
+            xref.insert(id, XrefEntry::Uncompressed { offset });
+        }
+
+        // A live entry can name the wrong place, or name an object that
+        // never parses. Fill only those gaps from one scan so a dangling
+        // row cannot replace the xref document or its trailer.
+        if !scanned {
+            fill_missing_uncompressed(bytes, &mut xref, &mut objects);
         }
 
         // Expand each object stream once, then pull every referenced index
@@ -222,7 +247,7 @@ impl<'a> Document<'a> {
         // above; reparsing one here could create a self/cyclic dependency and
         // leave those maps inconsistent with their source.
         let mut repaired_streams = Vec::new();
-        for (id, entry) in xref {
+        for (id, entry) in &xref {
             let XrefEntry::Uncompressed { offset } = *entry else {
                 continue;
             };
@@ -379,7 +404,46 @@ fn find_header(bytes: &[u8]) -> Option<usize> {
     window.windows(5).position(|w| w == b"%PDF-")
 }
 
+/// Cap on nearby header probes while repairing off-by-N xref offsets.
+const WINDOW_BUDGET: usize = 4096;
+const WINDOW: usize = 64;
+
 fn parse_at(
+    bytes: &[u8],
+    at: usize,
+    expected: ObjectId,
+    resolve_length: &dyn Fn(ObjectId) -> Option<usize>,
+    allow_window: bool,
+    window_budget: &std::cell::Cell<usize>,
+) -> Option<(Object, usize)> {
+    if let Some(obj) = parse_at_exact(bytes, at, expected, resolve_length) {
+        return Some((obj, at));
+    }
+    if !allow_window {
+        return None;
+    }
+    // Damaged tables are often off by a handful of bytes. Only probe
+    // token-boundary digit runs whose object number already matches, and
+    // stop once the document-wide budget is gone.
+    let start = at.saturating_sub(WINDOW);
+    let end = at.saturating_add(WINDOW).min(bytes.len());
+    for pos in start..end {
+        if pos == at || !header_matches(bytes, pos, expected.0) {
+            continue;
+        }
+        let left = window_budget.get();
+        if left == 0 {
+            break;
+        }
+        window_budget.set(left - 1);
+        if let Some(obj) = parse_at_exact(bytes, pos, expected, resolve_length) {
+            return Some((obj, pos));
+        }
+    }
+    None
+}
+
+fn parse_at_exact(
     bytes: &[u8],
     at: usize,
     expected: ObjectId,
@@ -395,19 +459,137 @@ fn parse_at(
     Some(obj)
 }
 
+fn header_matches(bytes: &[u8], pos: usize, expected: u32) -> bool {
+    let Some(&first) = bytes.get(pos) else {
+        return false;
+    };
+    if !first.is_ascii_digit() {
+        return false;
+    }
+    if pos > 0 && !crate::pdf::syntax::is_ws_or_delim(bytes[pos - 1]) {
+        return false;
+    }
+    let Some(num_end) = bounded_digits(bytes, pos, 10) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes[pos..num_end]) else {
+        return false;
+    };
+    let Ok(num) = text.parse::<u32>() else {
+        return false;
+    };
+    if num != expected {
+        return false;
+    }
+    let Some(after_num_ws) = bounded_header_ws(bytes, num_end) else {
+        return false;
+    };
+    let Some(gen_end) = bounded_digits(bytes, after_num_ws, 5) else {
+        return false;
+    };
+    let Some(after_gen_ws) = bounded_header_ws(bytes, gen_end) else {
+        return false;
+    };
+    bytes.get(after_gen_ws..after_gen_ws + 3) == Some(b"obj")
+}
+
+fn bounded_digits(bytes: &[u8], start: usize, max: usize) -> Option<usize> {
+    let mut i = start;
+    let limit = start.saturating_add(max);
+    while i < bytes.len() && i < limit && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start || bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(i)
+}
+
+fn bounded_header_ws(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let limit = start.saturating_add(16);
+    while i < bytes.len() && i < limit && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if bytes.get(i).is_some_and(|b| matches!(*b, b' ' | b'\t')) {
+        return None;
+    }
+    Some(i)
+}
+
+fn fill_missing_uncompressed(
+    bytes: &[u8],
+    xref: &mut std::collections::BTreeMap<ObjectId, XrefEntry>,
+    objects: &mut HashMap<ObjectId, Object>,
+) {
+    let missing: Vec<ObjectId> = xref
+        .iter()
+        .filter(|(id, entry)| {
+            matches!(entry, XrefEntry::Uncompressed { .. }) && !objects.contains_key(id)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let (scanned, _) = scan_xref(bytes);
+    let budget = std::cell::Cell::new(0usize);
+    let mut filled: HashMap<u32, Object> = HashMap::new();
+    for id in missing {
+        if let Some(obj) = filled.get(&id.0) {
+            objects.insert(id, obj.clone());
+            continue;
+        }
+        let Some(offset) = scanned_offset(&scanned, id) else {
+            continue;
+        };
+        if let Some((obj, actual)) = parse_at(bytes, offset as usize, id, &|_| None, false, &budget)
+        {
+            filled.insert(id.0, obj.clone());
+            objects.insert(id, obj);
+            xref.insert(
+                id,
+                XrefEntry::Uncompressed {
+                    offset: actual as u64,
+                },
+            );
+        }
+    }
+}
+
+fn scanned_offset(
+    scanned: &std::collections::BTreeMap<ObjectId, XrefEntry>,
+    id: ObjectId,
+) -> Option<u64> {
+    if let Some(XrefEntry::Uncompressed { offset }) = scanned.get(&id) {
+        return Some(*offset);
+    }
+    scanned
+        .range(ObjectId(id.0, 0)..=ObjectId(id.0, u16::MAX))
+        .find_map(|(_, entry)| match entry {
+            XrefEntry::Uncompressed { offset } => Some(*offset),
+            _ => None,
+        })
+}
+
 fn resolve_indirect_length(
     bytes: &[u8],
     xref: &std::collections::BTreeMap<ObjectId, XrefEntry>,
     id: ObjectId,
+    allow_window: bool,
+    window_budget: &std::cell::Cell<usize>,
 ) -> Option<usize> {
     let XrefEntry::Uncompressed { offset } = xref.get(&id)? else {
         return None;
     };
-    let mut p = Parser::with_pos(bytes, *offset as usize);
-    let (parsed_id, value) = p.parse_indirect_object().ok()?;
-    if parsed_id != id {
-        return None;
-    }
+    let (value, _) = parse_at(
+        bytes,
+        *offset as usize,
+        id,
+        &|_| None,
+        allow_window,
+        window_budget,
+    )?;
     let Object::Integer(value) = value else {
         return None;
     };
@@ -419,11 +601,13 @@ fn resolve_indirect_length_cached(
     bytes: &[u8],
     xref: &std::collections::BTreeMap<ObjectId, XrefEntry>,
     id: ObjectId,
+    allow_window: bool,
+    window_budget: &std::cell::Cell<usize>,
 ) -> Option<usize> {
     if let Some(value) = cache.get(&id) {
         return *value;
     }
-    let value = resolve_indirect_length(bytes, xref, id);
+    let value = resolve_indirect_length(bytes, xref, id, allow_window, window_budget);
     cache.insert(id, value);
     value
 }
@@ -556,6 +740,487 @@ mod tests {
         let good = build_xref_pdf(body.as_bytes());
         let shifted = [b"%PDF-1.4\n%padding\n".as_slice(), &good[9..]].concat();
         assert_eq!(recovered_pages(&shifted), 1);
+    }
+
+    fn page_text(bytes: &[u8]) -> Vec<u8> {
+        first_page_content(bytes)
+    }
+
+    fn rewrite_startxref(bytes: &[u8], offset: usize) -> Vec<u8> {
+        let sx = find_bytes(bytes, b"startxref\n").expect("startxref");
+        let mut out = bytes[..sx].to_vec();
+        out.extend_from_slice(format!("startxref\n{offset}\n%%EOF\n").as_bytes());
+        out
+    }
+
+    fn shift_in_use_offsets(bytes: &[u8], delta: i64) -> Vec<u8> {
+        let xref_at = find_bytes(bytes, b"\nxref\n").expect("xref") + 1;
+        let table = &bytes[xref_at..];
+        let table_end = find_bytes(table, b"trailer").expect("trailer");
+        let mut out = bytes[..xref_at].to_vec();
+        for line in String::from_utf8_lossy(&table[..table_end]).lines() {
+            if line.len() >= 18 && line.as_bytes().get(17) == Some(&b'n') {
+                let off: i64 = line[..10].trim().parse().unwrap();
+                let new_off = (off + delta).max(0) as u64;
+                out.extend_from_slice(format!("{new_off:010}{}\n", &line[10..]).as_bytes());
+            } else if !line.is_empty() {
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        out.extend_from_slice(&table[table_end..]);
+        out
+    }
+
+    #[test]
+    fn load_recovers_when_startxref_is_off_by_n() {
+        let good = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let xref_at = find_bytes(&good, b"\nxref\n").unwrap() + 1;
+        for delta in [-5i64, -1, 1, 5] {
+            let bad = rewrite_startxref(&good, (xref_at as i64 + delta) as usize);
+            assert_eq!(recovered_pages(&bad), 1, "delta {delta}");
+            assert!(
+                page_text(&bad).windows(2).any(|w| w == b"Hi"),
+                "delta {delta}"
+            );
+        }
+        let zero = rewrite_startxref(&good, 0);
+        assert_eq!(recovered_pages(&zero), 1);
+    }
+
+    #[test]
+    fn load_recovers_when_every_xref_offset_is_off_by_n() {
+        let good = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        for delta in [-2i64, 2, 5] {
+            let bad = shift_in_use_offsets(&good, delta);
+            assert_eq!(recovered_pages(&bad), 1, "delta {delta}");
+            assert!(
+                page_text(&bad).windows(2).any(|w| w == b"Hi"),
+                "delta {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_recovers_a_single_off_by_n_object_offset() {
+        // Page tree offsets stay correct, so the document still has a page
+        // even if object 4 is dropped. Recovery has to put the content back.
+        let mut bad = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let obj4 = find_bytes(&bad, b"4 0 obj").unwrap();
+        let row = format!("{obj4:010} 00000 n");
+        let pos = find_bytes(&bad, row.as_bytes()).unwrap();
+        let shifted = format!("{:010} 00000 n", obj4 + 3);
+        bad[pos..pos + 18].copy_from_slice(shifted.as_bytes());
+        let doc = Document::load(&bad).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert!(doc.get_object(ObjectId(4, 0)).is_some());
+        assert!(page_text(&bad).windows(2).any(|w| w == b"Hi"));
+
+        // A shift past the nearby window still has to rebuild from a scan.
+        let mut far = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let obj4 = find_bytes(&far, b"4 0 obj").unwrap();
+        let row = format!("{obj4:010} 00000 n");
+        let pos = find_bytes(&far, row.as_bytes()).unwrap();
+        let shifted = format!("{:010} 00000 n", obj4 + 80);
+        far[pos..pos + 18].copy_from_slice(shifted.as_bytes());
+        assert!(page_text(&far).windows(2).any(|w| w == b"Hi"));
+    }
+
+    #[test]
+    fn load_does_not_reparse_a_large_object_for_every_bogus_entry() {
+        // Many in-use rows aimed at whitespace before one large object
+        // must not multiply full parses of that object.
+        let payload = "BT /F1 12 Tf (Hi) Tj ET";
+        let mut body = format!(
+            "%PDF-1.4\n{}4 0 obj <</Length {}>>\nstream\n{payload}\nendstream\nendobj\n",
+            page_tree_objects("/Contents 4 0 R"),
+            payload.len()
+        );
+        let large = "x".repeat(32_768);
+        body.push_str(&format!("5 0 obj ({large}) endobj\n"));
+        let obj5 = find_bytes(body.as_bytes(), b"5 0 obj").unwrap();
+        let decoy = obj5.saturating_sub(1);
+        let mut extra = Vec::new();
+        for _ in 6..206 {
+            extra.push(format!("{decoy:010} 00000 n "));
+        }
+        let extra_refs: Vec<&str> = extra.iter().map(String::as_str).collect();
+        let bytes =
+            build_xref_pdf_with(body.as_bytes(), &extra_refs, "<</Size {size}/Root 1 0 R>>");
+        let started = std::time::Instant::now();
+        let doc = Document::load(&bytes).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert!(doc.get_object(ObjectId(5, 0)).is_some());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn dangling_entry_keeps_newer_packed_object_from_incremental_update() {
+        let first = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let first_xref = find_bytes(&first, b"\nxref\n").unwrap() + 1;
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let packed = "(Yo)";
+        let header = "4 0 ";
+        let mut payload = header.as_bytes().to_vec();
+        payload.extend_from_slice(packed.as_bytes());
+        let objstm_off = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "5 0 obj <</Type/ObjStm/N 1/First {}/Length {}>>\nstream\n",
+                header.len(),
+                payload.len()
+            )
+            .as_bytes(),
+        );
+        incr.extend_from_slice(&payload);
+        incr.extend_from_slice(b"\nendstream endobj\n");
+        let xrefstm_off = incr.len();
+        let mut xpayload = Vec::new();
+        // Object 4 is now compressed in stream 5.
+        for (kind, f1, f2) in [(2u8, 5u16, 0u8), (1, objstm_off as u16, 0)] {
+            xpayload.push(kind);
+            xpayload.extend_from_slice(&f1.to_be_bytes());
+            xpayload.push(f2);
+        }
+        incr.extend_from_slice(
+            format!(
+                "6 0 obj <</Type/XRef/Size 7/Root 1 0 R/W [1 2 1]/Index [4 2]/Length {}/Prev {first_xref}>>\nstream\n",
+                xpayload.len()
+            )
+            .as_bytes(),
+        );
+        incr.extend_from_slice(&xpayload);
+        incr.extend_from_slice(b"\nendstream endobj\n");
+        // Dangling in-use row: object 99 points at the header.
+        let classic_at = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n99 1\n0000000000 00000 n \ntrailer <</Size 100/Root 1 0 R/Prev {xrefstm_off}>>\nstartxref\n{classic_at}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::load(&incr).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert_eq!(
+            doc.get_object(ObjectId(4, 0)).and_then(Object::as_string),
+            Some(b"Yo".as_slice())
+        );
+        assert!(doc.get_object(ObjectId(99, 0)).is_none());
+    }
+
+    #[test]
+    fn newer_revision_free_entry_is_not_revived_by_older_xrefstm() {
+        let first = hybrid_pdf_with_hidden_object();
+        let first_xref = find_bytes(&first, b"\nxref\n").unwrap() + 1;
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let xref2 = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n7 1\n0000000000 65535 f \ntrailer <</Size 8/Root 1 0 R/Prev {first_xref}>>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::load(&incr).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert!(doc.get_object(ObjectId(7, 0)).is_none());
+        assert!(doc.get_object(ObjectId(7, 65535)).is_none());
+    }
+
+    #[test]
+    fn off_by_n_indirect_length_uses_the_corrected_offset() {
+        let mut bytes = classic_pdf(
+            "4 0 obj <</Length 5 0 R>>\nstream\nABC\nendstream\nendobj\n5 0 obj 3 endobj\n",
+        );
+        let obj5 = find_bytes(&bytes, b"5 0 obj").unwrap();
+        let row = format!("{obj5:010} 00000 n");
+        let pos = find_bytes(&bytes, row.as_bytes()).unwrap();
+        let shifted = format!("{:010} 00000 n", obj5 + 3);
+        bytes[pos..pos + 18].copy_from_slice(shifted.as_bytes());
+        assert_eq!(page_text(&bytes), b"ABC");
+    }
+
+    #[test]
+    fn load_recovers_a_truncated_trailer() {
+        let good = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let trailer_at = find_bytes(&good, b"trailer").unwrap();
+        let startxref_at = find_bytes(&good, b"startxref").unwrap();
+
+        let mut cut = good[..trailer_at + b"trailer <</Size".len()].to_vec();
+        assert_eq!(recovered_pages(&cut), 1);
+        assert!(page_text(&cut).windows(2).any(|w| w == b"Hi"));
+
+        cut = good[..trailer_at + b"trailer".len()].to_vec();
+        assert_eq!(recovered_pages(&cut), 1);
+
+        let mut kept = good[..trailer_at + b"trailer <</Size 5 /Root".len()].to_vec();
+        kept.extend_from_slice(&good[startxref_at..]);
+        assert_eq!(recovered_pages(&kept), 1);
+        assert!(page_text(&kept).windows(2).any(|w| w == b"Hi"));
+    }
+
+    #[test]
+    fn load_follows_prev_and_keeps_the_latest_object() {
+        let first = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let first_xref = find_bytes(&first, b"\nxref\n").unwrap() + 1;
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let new_off = incr.len();
+        incr.extend_from_slice(
+            b"4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Yo) Tj ET\nendstream\nendobj\n",
+        );
+        let xref2 = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n4 1\n{new_off:010} 00000 n \ntrailer <</Size 5/Root 1 0 R/Prev {first_xref}>>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(recovered_pages(&incr), 1);
+        assert!(page_text(&incr).windows(2).any(|w| w == b"Yo"));
+        assert!(!page_text(&incr).windows(2).any(|w| w == b"Hi"));
+    }
+
+    #[test]
+    fn load_recovers_when_prev_points_at_garbage() {
+        let first = classic_pdf(
+            "4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Hi) Tj ET\nendstream\nendobj\n",
+        );
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let xref2 = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n0 1\n0000000000 65535 f \ntrailer <</Size 5/Root 1 0 R/Prev 12>>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(recovered_pages(&incr), 1);
+        assert!(page_text(&incr).windows(2).any(|w| w == b"Hi"));
+    }
+
+    /// Hybrid-reference file: classic table plus `/XRefStm`. Object 7 lives
+    /// only in the object stream and is marked free in the classic table.
+    fn hybrid_pdf_with_hidden_object() -> Vec<u8> {
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        let cat_off = bytes.len();
+        bytes.extend_from_slice(format!("1 0 obj {CATALOG} endobj\n").as_bytes());
+        let pages_off = bytes.len();
+        bytes.extend_from_slice(format!("2 0 obj {PAGES} endobj\n").as_bytes());
+        let page_off = bytes.len();
+        bytes.extend_from_slice(format!("3 0 obj {} endobj\n", page("/Contents 4 0 R")).as_bytes());
+        let content = "BT /F1 12 Tf (Hi) Tj ET";
+        let obj4_off = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "4 0 obj <</Length {}>>\nstream\n{content}\nendstream\nendobj\n",
+                content.len()
+            )
+            .as_bytes(),
+        );
+        let hidden = "(Hidden)";
+        let header = "7 0 ";
+        let mut payload = header.as_bytes().to_vec();
+        payload.extend_from_slice(hidden.as_bytes());
+        let objstm_off = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "5 0 obj <</Type/ObjStm/N 1/First {}/Length {}>>\nstream\n",
+                header.len(),
+                payload.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(b"\nendstream endobj\n");
+        let xrefstm_off = bytes.len();
+        let mut xpayload = Vec::new();
+        let rows: [(u8, u16, u8); 8] = [
+            (0, 0, 0),
+            (1, cat_off as u16, 0),
+            (1, pages_off as u16, 0),
+            (1, page_off as u16, 0),
+            (1, obj4_off as u16, 0),
+            (1, objstm_off as u16, 0),
+            (1, xrefstm_off as u16, 0),
+            (2, 5, 0),
+        ];
+        for (k, f1, f2) in rows {
+            xpayload.push(k);
+            xpayload.extend_from_slice(&f1.to_be_bytes());
+            xpayload.push(f2);
+        }
+        bytes.extend_from_slice(
+            format!(
+                "6 0 obj <</Type/XRef/Size 8/Root 1 0 R/W [1 2 1]/Length {}>>\nstream\n",
+                xpayload.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&xpayload);
+        bytes.extend_from_slice(b"\nendstream endobj\n");
+        let classic_at = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 8\n");
+        bytes.extend_from_slice(b"0000000000 65535 f \n");
+        for off in [
+            cat_off,
+            pages_off,
+            page_off,
+            obj4_off,
+            objstm_off,
+            xrefstm_off,
+        ] {
+            bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(b"0000000000 65535 f \n");
+        bytes.extend_from_slice(
+            format!(
+                "trailer <</Size 8/Root 1 0 R/XRefStm {xrefstm_off}>>\nstartxref\n{classic_at}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        bytes
+    }
+
+    #[test]
+    fn load_reads_compressed_objects_from_xrefstm() {
+        let bytes = hybrid_pdf_with_hidden_object();
+        let doc = Document::load(&bytes).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert_eq!(
+            doc.get_object(ObjectId(7, 0)).and_then(Object::as_string),
+            Some(b"Hidden".as_slice())
+        );
+        assert!(page_text(&bytes).windows(2).any(|w| w == b"Hi"));
+    }
+
+    #[test]
+    fn load_recovers_when_xrefstm_is_unreadable() {
+        let mut bytes = hybrid_pdf_with_hidden_object();
+        let trailer_at = find_bytes(&bytes, b"trailer").unwrap();
+        let stm = find_bytes(&bytes[trailer_at..], b"/XRefStm ")
+            .map(|i| trailer_at + i + b"/XRefStm ".len())
+            .unwrap();
+        let mut end = stm;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        // Keep the trailer width so `startxref` stays valid, but point the
+        // companion stream at the header.
+        for b in &mut bytes[stm..end] {
+            *b = b'0';
+        }
+        assert_eq!(recovered_pages(&bytes), 1);
+        assert!(page_text(&bytes).windows(2).any(|w| w == b"Hi"));
+    }
+
+    #[test]
+    fn load_reads_hybrid_file_with_prev_chain() {
+        let first = hybrid_pdf_with_hidden_object();
+        let first_xref = find_bytes(&first, b"\nxref\n").unwrap() + 1;
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let new_off = incr.len();
+        incr.extend_from_slice(
+            b"4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Yo) Tj ET\nendstream\nendobj\n",
+        );
+        let xref2 = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n4 1\n{new_off:010} 00000 n \ntrailer <</Size 8/Root 1 0 R/Prev {first_xref}>>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::load(&incr).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert_eq!(
+            doc.get_object(ObjectId(7, 0)).and_then(Object::as_string),
+            Some(b"Hidden".as_slice())
+        );
+        assert!(page_text(&incr).windows(2).any(|w| w == b"Yo"));
+    }
+
+    #[test]
+    fn load_follows_prev_from_classic_table_to_xref_stream() {
+        let mut pdf = XrefStreamPdf::new();
+        pdf.page_tree("/Contents 4 0 R")
+            .stream(4, "<</Length 24>>", b"BT /F1 12 Tf (Hi) Tj ET");
+        let first = pdf.finish(5);
+        let first_xref = {
+            let sx = find_bytes(&first, b"startxref\n").unwrap();
+            std::str::from_utf8(&first[sx + 10..])
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        };
+        let mut incr = first;
+        if incr.ends_with(b"%%EOF\n") {
+            incr.truncate(incr.len() - 6);
+        }
+        let new_off = incr.len();
+        incr.extend_from_slice(
+            b"4 0 obj <</Length 24>>\nstream\nBT /F1 12 Tf (Yo) Tj ET\nendstream\nendobj\n",
+        );
+        let xref2 = incr.len();
+        incr.extend_from_slice(
+            format!(
+                "xref\n4 1\n{new_off:010} 00000 n \ntrailer <</Size 6/Root 1 0 R/Prev {first_xref}>>\nstartxref\n{xref2}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(recovered_pages(&incr), 1);
+        assert!(page_text(&incr).windows(2).any(|w| w == b"Yo"));
+    }
+
+    #[test]
+    fn malformed_xref_inputs_return_error_without_panicking() {
+        let cases: [&[u8]; 8] = [
+            b"",
+            b"%PDF-1.4\n",
+            b"%PDF-1.4\nstartxref\n18446744073709551615\n%%EOF\n",
+            b"%PDF-1.4\nstartxref\n999999999999999999\n%%EOF\n",
+            b"%PDF-1.4\nxref\n0 1\n",
+            b"%PDF-1.4\nstartxref\n9\n%%EOF\n",
+            b"%PDF-1.4\nxref\n0 1\n0000000000 65535 f \ntrailer",
+            b"not a pdf at all",
+        ];
+        for bytes in cases {
+            let result = std::panic::catch_unwind(|| Document::load(bytes));
+            assert!(
+                result.is_ok(),
+                "panicked on {:?}",
+                std::str::from_utf8(bytes)
+            );
+            assert!(result.unwrap().is_err());
+        }
     }
 
     #[test]
@@ -877,10 +1542,19 @@ mod tests {
     fn parse_at_returns_none_for_mismatched_id_or_bad_offset() {
         let bytes = b"5 0 obj 42 endobj";
         // Asking for id 7 at offset 0 returns None because id 5 lives there.
-        assert!(parse_at(bytes, 0, ObjectId(7, 0), &|_| None).is_none());
+        let budget = std::cell::Cell::new(0);
+        assert!(parse_at(bytes, 0, ObjectId(7, 0), &|_| None, false, &budget).is_none());
         // A wildly out-of-bounds offset also returns None (parse_indirect
         // bails on an empty slice).
-        assert!(parse_at(bytes, bytes.len() + 100, ObjectId(5, 0), &|_| None).is_none());
+        assert!(parse_at(
+            bytes,
+            bytes.len() + 100,
+            ObjectId(5, 0),
+            &|_| None,
+            false,
+            &budget
+        )
+        .is_none());
     }
 
     #[test]
@@ -888,8 +1562,9 @@ mod tests {
         let id = ObjectId(5, 0);
         let mut xref = std::collections::BTreeMap::new();
         xref.insert(id, XrefEntry::Uncompressed { offset: 0 });
+        let budget = std::cell::Cell::new(0);
         assert_eq!(
-            resolve_indirect_length(b"5 0 obj 4.5 endobj", &xref, id),
+            resolve_indirect_length(b"5 0 obj 4.5 endobj", &xref, id, false, &budget),
             None
         );
 
@@ -901,8 +1576,9 @@ mod tests {
     fn indirect_length_cache_memoizes_hits_and_misses_by_exact_id() {
         let mut cache = HashMap::new();
         let mut xref = std::collections::BTreeMap::new();
+        let budget = std::cell::Cell::new(0);
         let mut resolve = |bytes: &[u8], xref: &_, id| {
-            resolve_indirect_length_cached(&mut cache, bytes, xref, id)
+            resolve_indirect_length_cached(&mut cache, bytes, xref, id, false, &budget)
         };
 
         let hit = ObjectId(5, 0);
