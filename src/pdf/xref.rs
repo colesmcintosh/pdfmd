@@ -56,14 +56,13 @@ pub(super) fn read_xref_chain(
         let at = usize::try_from(current)
             .map_err(|_| PdfError::BadXref("xref offset overflow".into()))?;
         let trailer = if at_keyword(bytes, at, b"xref") {
-            let present_before: std::collections::HashSet<u32> =
-                entries.keys().map(|id| id.0).collect();
-            let trailer = read_classic_xref(bytes, at, &mut entries)?;
+            let mut section = BTreeMap::new();
+            let trailer = read_classic_xref(bytes, at, &mut section)?;
             // Hybrid-reference files hide compressed objects in a companion
             // xref stream. Classic tables mark those ids free, so the stream
-            // has to overlay them or the objects disappear. Only this
-            // section's entries may be replaced: an older /XRefStm must not
-            // revive an object a newer revision already recorded.
+            // has to overlay them or the objects disappear. Overlay only
+            // this section, and only onto free rows: ISO 32000 looks in the
+            // table first, and a newer revision must keep its own entries.
             if let Some(stm) = trailer
                 .get(b"XRefStm")
                 .and_then(Object::as_integer)
@@ -72,10 +71,11 @@ pub(super) fn read_xref_chain(
                 let stm = stm as u64;
                 if visited.insert(stm, ()).is_none() {
                     if let Ok(stm_at) = usize::try_from(stm) {
-                        overlay_xref_stream(bytes, stm_at, &mut entries, &present_before);
+                        overlay_xref_stream(bytes, stm_at, &mut section);
                     }
                 }
             }
+            merge_section(&mut entries, section);
             trailer
         } else {
             read_xref_stream(bytes, at, &mut entries)?
@@ -185,41 +185,46 @@ fn read_classic_xref(
     }
 }
 
-pub(super) fn read_xref_stream(
-    bytes: &[u8],
-    at: usize,
-    out: &mut BTreeMap<ObjectId, XrefEntry>,
-) -> Result<Dictionary, PdfError> {
-    read_xref_stream_into(bytes, at, out)
+fn object_range(n: u32) -> std::ops::RangeInclusive<ObjectId> {
+    ObjectId(n, 0)..=ObjectId(n, u16::MAX)
 }
 
-fn overlay_xref_stream(
-    bytes: &[u8],
-    at: usize,
+fn merge_section(
     entries: &mut BTreeMap<ObjectId, XrefEntry>,
-    present_before: &std::collections::HashSet<u32>,
+    section: BTreeMap<ObjectId, XrefEntry>,
 ) {
-    let mut overlay = BTreeMap::new();
-    if read_xref_stream_into(bytes, at, &mut overlay).is_err() {
-        return;
-    }
-    for (id, entry) in overlay {
-        if present_before.contains(&id.0) {
+    for (id, entry) in section {
+        if entries.range(object_range(id.0)).next().is_some() {
             continue;
-        }
-        let stale: Vec<ObjectId> = entries
-            .keys()
-            .copied()
-            .filter(|existing| existing.0 == id.0)
-            .collect();
-        for key in stale {
-            entries.remove(&key);
         }
         entries.insert(id, entry);
     }
 }
 
-fn read_xref_stream_into(
+fn overlay_xref_stream(bytes: &[u8], at: usize, section: &mut BTreeMap<ObjectId, XrefEntry>) {
+    let mut overlay = BTreeMap::new();
+    if read_xref_stream(bytes, at, &mut overlay).is_err() {
+        return;
+    }
+    for (id, entry) in overlay {
+        let rows: Vec<(ObjectId, XrefEntry)> = section
+            .range(object_range(id.0))
+            .map(|(key, value)| (*key, *value))
+            .collect();
+        if rows
+            .iter()
+            .any(|(_, existing)| !matches!(existing, XrefEntry::Free))
+        {
+            continue;
+        }
+        for (key, _) in rows {
+            section.remove(&key);
+        }
+        section.insert(id, entry);
+    }
+}
+
+pub(super) fn read_xref_stream(
     bytes: &[u8],
     at: usize,
     out: &mut BTreeMap<ObjectId, XrefEntry>,
@@ -551,8 +556,7 @@ mod tests {
         let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
         let mut out = BTreeMap::new();
         out.insert(ObjectId(0, 65535), XrefEntry::Free);
-        let present_before = std::collections::HashSet::new();
-        overlay_xref_stream(&bytes, 0, &mut out, &present_before);
+        overlay_xref_stream(&bytes, 0, &mut out);
         assert_eq!(
             format!("{:?}", out[&ObjectId(0, 0)]),
             "Compressed { stream_obj: 9, index: 0 }",
@@ -561,15 +565,15 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_xrefstm_does_not_revive_a_newer_free_entry() {
+    fn hybrid_xrefstm_keeps_a_live_classic_entry() {
         let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
         let mut out = BTreeMap::new();
-        out.insert(ObjectId(0, 65535), XrefEntry::Free);
-        let mut present_before = std::collections::HashSet::new();
-        present_before.insert(0);
-        overlay_xref_stream(&bytes, 0, &mut out, &present_before);
-        assert_eq!(format!("{:?}", out[&ObjectId(0, 65535)]), "Free");
-        assert!(!out.contains_key(&ObjectId(0, 0)));
+        out.insert(ObjectId(0, 0), XrefEntry::Uncompressed { offset: 40 });
+        overlay_xref_stream(&bytes, 0, &mut out);
+        assert_eq!(
+            format!("{:?}", out[&ObjectId(0, 0)]),
+            "Uncompressed { offset: 40 }",
+        );
     }
 
     #[test]

@@ -190,12 +190,6 @@ impl<'a> Document<'a> {
         // row cannot replace the xref document or its trailer.
         if !scanned {
             fill_missing_uncompressed(bytes, &mut xref, &mut objects);
-            compressed.clear();
-            for (id, entry) in &xref {
-                if let XrefEntry::Compressed { stream_obj, index } = *entry {
-                    compressed.push((*id, stream_obj, index));
-                }
-            }
         }
 
         // Expand each object stream once, then pull every referenced index
@@ -475,11 +469,10 @@ fn header_matches(bytes: &[u8], pos: usize, expected: u32) -> bool {
     if pos > 0 && !crate::pdf::syntax::is_ws_or_delim(bytes[pos - 1]) {
         return false;
     }
-    let mut i = pos;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    let Ok(text) = std::str::from_utf8(&bytes[pos..i]) else {
+    let Some(num_end) = bounded_digits(bytes, pos, 10) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes[pos..num_end]) else {
         return false;
     };
     let Ok(num) = text.parse::<u32>() else {
@@ -488,20 +481,40 @@ fn header_matches(bytes: &[u8], pos: usize, expected: u32) -> bool {
     if num != expected {
         return false;
     }
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
-        i += 1;
-    }
-    let gen_start = i;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i == gen_start {
+    let Some(after_num_ws) = bounded_header_ws(bytes, num_end) else {
         return false;
-    }
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+    };
+    let Some(gen_end) = bounded_digits(bytes, after_num_ws, 5) else {
+        return false;
+    };
+    let Some(after_gen_ws) = bounded_header_ws(bytes, gen_end) else {
+        return false;
+    };
+    bytes.get(after_gen_ws..after_gen_ws + 3) == Some(b"obj")
+}
+
+fn bounded_digits(bytes: &[u8], start: usize, max: usize) -> Option<usize> {
+    let mut i = start;
+    let limit = start.saturating_add(max);
+    while i < bytes.len() && i < limit && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    bytes.get(i..i + 3) == Some(b"obj")
+    if i == start || bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(i)
+}
+
+fn bounded_header_ws(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let limit = start.saturating_add(16);
+    while i < bytes.len() && i < limit && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if bytes.get(i).is_some_and(|b| matches!(*b, b' ' | b'\t')) {
+        return None;
+    }
+    Some(i)
 }
 
 fn fill_missing_uncompressed(
@@ -521,15 +534,18 @@ fn fill_missing_uncompressed(
     }
     let (scanned, _) = scan_xref(bytes);
     let budget = std::cell::Cell::new(0usize);
+    let mut filled: HashMap<u32, Object> = HashMap::new();
     for id in missing {
-        let Some((_, XrefEntry::Uncompressed { offset })) =
-            scanned.iter().find(|(sid, _)| sid.0 == id.0)
-        else {
+        if let Some(obj) = filled.get(&id.0) {
+            objects.insert(id, obj.clone());
+            continue;
+        }
+        let Some(offset) = scanned_offset(&scanned, id) else {
             continue;
         };
-        if let Some((obj, actual)) =
-            parse_at(bytes, *offset as usize, id, &|_| None, false, &budget)
+        if let Some((obj, actual)) = parse_at(bytes, offset as usize, id, &|_| None, false, &budget)
         {
+            filled.insert(id.0, obj.clone());
             objects.insert(id, obj);
             xref.insert(
                 id,
@@ -539,6 +555,21 @@ fn fill_missing_uncompressed(
             );
         }
     }
+}
+
+fn scanned_offset(
+    scanned: &std::collections::BTreeMap<ObjectId, XrefEntry>,
+    id: ObjectId,
+) -> Option<u64> {
+    if let Some(XrefEntry::Uncompressed { offset }) = scanned.get(&id) {
+        return Some(*offset);
+    }
+    scanned
+        .range(ObjectId(id.0, 0)..=ObjectId(id.0, u16::MAX))
+        .find_map(|(_, entry)| match entry {
+            XrefEntry::Uncompressed { offset } => Some(*offset),
+            _ => None,
+        })
 }
 
 fn resolve_indirect_length(
