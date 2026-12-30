@@ -326,6 +326,22 @@ fn cli_version_prints_pkg_version() {
 }
 
 #[test]
+fn cli_extract_images_escapes_directory_with_spaces() {
+    let tmp = tempdir();
+    let input = tmp.join("image.pdf");
+    std::fs::write(&input, painted_jpeg_pdf()).unwrap();
+    let figs = tmp.join("my figures");
+    let markdown = assert_cli_ok([input.into(), "--extract-images".into(), figs.clone().into()]);
+    // The rewrite always joins with `/`. A space forces the angle-bracket
+    // form; Windows paths also pick up escaped backslashes inside it.
+    assert!(
+        markdown.contains("![](<") && markdown.contains("my figures/img-001.jpg>"),
+        "markdown lacked an escaped image destination: {markdown}"
+    );
+    assert!(figs.join("img-001.jpg").is_file());
+}
+
+#[test]
 fn cli_extract_images_creates_directory() {
     let tmp = tempdir();
     let figs = tmp.join("figs");
@@ -491,6 +507,30 @@ endobj
         md.contains("Value 10<sup>20</sup> and H<sub>2</sub>O in 2026"),
         "{md}"
     );
+}
+
+fn painted_jpeg_pdf() -> Vec<u8> {
+    let paint = b"/Im1 Do";
+    let mut body = format!(
+        "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 4 0 R>>>>/MediaBox[0 0 200 200]/Contents 5 0 R>> endobj
+4 0 obj <</Type/XObject/Subtype/Image/Filter/DCTDecode/Length 3>>
+stream
+JPG
+endstream
+endobj
+5 0 obj <</Length {}>>
+stream
+",
+        paint.len()
+    )
+    .into_bytes();
+    body.extend_from_slice(paint);
+    body.extend_from_slice(b"\nendstream\nendobj\n");
+    build_xref_pdf(&body)
 }
 
 fn text_then_blank_pdf() -> Vec<u8> {
