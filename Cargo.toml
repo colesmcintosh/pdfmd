@@ -23,6 +23,7 @@ exclude = [
     ".github/**",
     "tests/**",
     "tmp/**",
+    "fuzz/**",
     "AGENTS.md",
     "CLAUDE.md",
     ".gitignore",

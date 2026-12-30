@@ -1,0 +1,11 @@
+target
+artifacts
+coverage
+Cargo.lock
+
+# libFuzzer writes new cases into corpus/; keep only the committed seeds.
+corpus/**
+!corpus/convert/
+!corpus/convert/seed-*
+!corpus/convert_images/
+!corpus/convert_images/seed-*
