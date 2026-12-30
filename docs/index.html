@@ -109,7 +109,7 @@ print!("{}", result.markdown);
       </div>
 
       <div class="panel" id="panel-python" role="tabpanel" aria-labelledby="tab-python" hidden inert>
-<pre class="code"><code><span class="c"># pip install ./python  (Python 3.11+, stdlib only)</span>
+<pre class="code"><code><span class="c"># pip install ./python  (Python 3.11+, setuptools 84.1.0+, stdlib only)</span>
 import pdfmd
 
 result = pdfmd.convert_file("paper.pdf", image_dir="figs")
@@ -118,7 +118,7 @@ print(result.markdown)</code></pre>
       </div>
 
       <div class="panel" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden inert>
-<pre class="code"><code>PdfmdResult *r = pdfmd_convert(bytes, len, false, NULL);
+<pre class="code"><code>PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r-&gt;error) fwrite(r-&gt;error, 1, r-&gt;error_len, stderr);
 else          fwrite(r-&gt;markdown, 1, r-&gt;markdown_len, stdout);
 pdfmd_result_free(r);</code></pre>

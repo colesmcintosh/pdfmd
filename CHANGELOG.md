@@ -16,7 +16,7 @@ covering changes since `v0.4.1`.
 
 ### Changed
 
-- **Breaking change for Python users.** The bindings now require Python 3.11 or later. The Rust CLI is unchanged.
+- **Breaking change for Python users.** The bindings now require Python 3.11 or later, and building them needs setuptools 84.1.0 or newer. The Rust CLI is unchanged. ([#84](https://github.com/colesmcintosh/pdfmd/pull/84))
 
 ## [0.5.0] - 2026-12-04
 

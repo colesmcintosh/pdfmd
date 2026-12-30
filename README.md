@@ -82,7 +82,7 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
-The bindings require Python 3.11 or later.
+The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer.
 
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
@@ -102,12 +102,12 @@ result.write_images("figs")
 batch = pdfmd.convert_many(["a.pdf", "b.pdf", raw_bytes], workers=8)
 ```
 
-An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library.
+An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library. That Python CLI uses argparse, so a usage error exits with status 2; conversion and I/O failures still exit 1.
 
 ### C ABI
 
 ```c
-PdfmdResult *r = pdfmd_convert(bytes, len, false, NULL);
+PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
@@ -168,7 +168,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-554 Rust tests (453 library unit + 26 CLI + 26 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+560 Rust tests (455 library unit + 26 CLI + 30 integration + 44 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
 
 ```sh
 cargo test --all-targets --all-features
