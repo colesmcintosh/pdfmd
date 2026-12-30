@@ -87,9 +87,11 @@ impl PdfFont {
             font.to_unicode = Some(cmap::parse(&stream));
         }
 
+        let mut encoding_set = false;
         match font_dict.get(b"Encoding") {
             Some(Object::Name(name)) => {
                 font.encoding = BaseEncoding::from_name(std::str::from_utf8(name).unwrap_or(""));
+                encoding_set = true;
             }
             Some(obj) => {
                 let resolved = doc.deref(obj);
@@ -97,6 +99,7 @@ impl PdfFont {
                     if let Some(Object::Name(base)) = dict.get(b"BaseEncoding") {
                         font.encoding =
                             BaseEncoding::from_name(std::str::from_utf8(base).unwrap_or(""));
+                        encoding_set = true;
                     }
                     if let Some(Object::Array(arr)) = dict.get(b"Differences") {
                         font.differences = parse_differences(arr);
@@ -104,6 +107,11 @@ impl PdfFont {
                 }
             }
             None => {}
+        }
+        // Symbolic standard-14 fonts omit /Encoding and keep their built-in
+        // mapping. Differences without /BaseEncoding still start from that.
+        if !encoding_set {
+            font.encoding = BaseEncoding::from_base_font(&font.base_font);
         }
 
         font.code_width = match font.kind {
@@ -622,6 +630,54 @@ mod tests {
             font.differences.get(&65).map(String::as_str),
             Some("Aacute")
         );
+    }
+
+    #[test]
+    fn symbol_and_zapf_dingbats_use_builtin_encoding_when_encoding_is_absent() {
+        let symbol = load_minimal_doc_str(&[(4, "<</Type/Font/Subtype/Type1/BaseFont/Symbol>>")]);
+        let font = PdfFont::from_object(&symbol, ObjectId(4, 0));
+        assert_eq!(format!("{:?}", font.encoding), "Symbol");
+        let mut out = String::new();
+        font.decode_into(&[0x41, 0x70, 0xA5], &mut out);
+        assert_eq!(out, "\u{0391}\u{03C0}\u{221E}");
+
+        let dingbats =
+            load_minimal_doc_str(&[(4, "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>")]);
+        let font = PdfFont::from_object(&dingbats, ObjectId(4, 0));
+        assert_eq!(format!("{:?}", font.encoding), "ZapfDingbats");
+        let mut out = String::new();
+        font.decode_into(&[0x33, 0x6C], &mut out);
+        assert_eq!(out, "\u{2713}\u{25CF}");
+    }
+
+    #[test]
+    fn mac_expert_encoding_decodes_small_caps_figures_fractions_and_ligatures() {
+        let doc = load_minimal_doc_str(&[(
+            4,
+            "<</Type/Font/Subtype/Type1/BaseFont/Times-Roman/Encoding/MacExpertEncoding>>",
+        )]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        assert_eq!(format!("{:?}", font.encoding), "MacExpert");
+        let mut out = String::new();
+        // Asmall, oneoldstyle, onehalf, fi
+        font.decode_into(&[0x61, 0x31, 0x48, 0x57], &mut out);
+        assert_eq!(out, "A1\u{00BD}fi");
+    }
+
+    #[test]
+    fn symbol_differences_without_base_encoding_keep_symbol_as_implicit_base() {
+        let doc = load_minimal_doc_str(&[
+            (
+                4,
+                "<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding 5 0 R>>",
+            ),
+            (5, "<</Type/Encoding/Differences [65 /Alpha]>>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        assert_eq!(format!("{:?}", font.encoding), "Symbol");
+        let mut out = String::new();
+        font.decode_into(&[0x42], &mut out);
+        assert_eq!(out, "\u{0392}");
     }
 
     #[test]
