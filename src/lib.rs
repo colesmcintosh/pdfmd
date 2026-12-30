@@ -24,6 +24,7 @@
 mod extract;
 pub mod ffi;
 mod heuristics;
+mod pages;
 mod pdf;
 mod util;
 
@@ -32,7 +33,7 @@ use pdf::PdfError;
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
 
-use heuristics::format_pages;
+use heuristics::format_pages_with_indices;
 
 /// Options controlling a PDF → Markdown conversion.
 #[derive(Default, Clone, Copy)]
@@ -45,6 +46,16 @@ pub struct ConvertOptions<'a> {
     /// `<`/`>`, backslash escapes, or line endings — are wrapped as
     /// `![](<DIR/img-NNN.ext>)`. If `None`, images are ignored.
     pub image_dir: Option<&'a str>,
+    /// 1-based inclusive page selection, or `None` to convert every page.
+    ///
+    /// Accepts a single page (`3`), a closed range (`3-5`), an open-ended
+    /// range (`7-`), and comma lists (`1,3-5`). Whitespace around commas
+    /// and range ends is ignored. Selected pages are converted in document
+    /// order; duplicates collapse. A page outside `1..=page_count`, page
+    /// `0`, an inverted range, or a malformed token returns
+    /// [`Error::InvalidPages`]. Unselected pages are skipped before font
+    /// parsing and content-stream extraction.
+    pub pages: Option<&'a str>,
 }
 
 /// Result of a PDF → Markdown conversion.
@@ -60,7 +71,13 @@ pub struct ConvertResult {
     /// here and adds no text to [`markdown`](Self::markdown). When image
     /// extraction is on, a Markdown image link for that page is still
     /// written. The CLI prints this list on stderr.
+    ///
+    /// Numbers are original document pages, including when
+    /// [`ConvertOptions::pages`] skipped others.
     pub empty_pages: Vec<usize>,
+    /// Total pages in the document, including pages skipped by
+    /// [`ConvertOptions::pages`].
+    pub page_count: usize,
 }
 
 /// Top-level error returned from [`convert_pdf_to_markdown`].
@@ -76,14 +93,23 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// referenced inline as `![](dir/filename)`, with the destination escaped
 /// when CommonMark requires it. Pages with no text layer are
 /// listed in [`ConvertResult::empty_pages`] and contribute no text.
+/// [`ConvertOptions::pages`] limits conversion to a 1-based selection;
+/// [`ConvertResult::page_count`] is still the document's total page count.
 pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Result<ConvertResult> {
-    let (layouts, images, roles) = extract_document(pdf_bytes, opts.image_dir.is_some())?;
+    let extracted = extract_document(pdf_bytes, opts.image_dir.is_some(), opts.pages)?;
 
     let mut empty_pages = Vec::new();
     let mut pages = Vec::new();
-    for (index, page) in format_pages(&layouts, &roles).into_iter().enumerate() {
+    for (index, page) in format_pages_with_indices(
+        &extracted.layouts,
+        &extracted.roles,
+        Some(&extracted.page_indices),
+    )
+    .into_iter()
+    .enumerate()
+    {
         if !page_has_extracted_text(&page) {
-            empty_pages.push(index + 1);
+            empty_pages.push(extracted.page_indices[index] + 1);
         }
         if !page.trim().is_empty() {
             pages.push(page);
@@ -106,8 +132,9 @@ pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Resul
     ensure_trailing_newline(&mut markdown);
     Ok(ConvertResult {
         markdown,
-        images,
+        images: extracted.images,
         empty_pages,
+        page_count: extracted.page_count,
     })
 }
 
@@ -673,7 +700,72 @@ mod tests {
         assert!(result.markdown.contains("Hello"));
         assert!(!result.markdown.contains("---"));
         assert_eq!(result.empty_pages, vec![2, 3]);
+        assert_eq!(result.page_count, 3);
         assert!(result.images.is_empty());
+    }
+
+    #[test]
+    fn convert_pages_keeps_original_empty_page_numbers() {
+        let bytes = text_then_blank_pdf();
+        let result = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                pages: Some("2-3"),
+                ..ConvertOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(result.markdown.trim().is_empty());
+        assert_eq!(result.empty_pages, vec![2, 3]);
+        assert_eq!(result.page_count, 3);
+
+        let only_text = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                pages: Some("1"),
+                ..ConvertOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(only_text.markdown.contains("Hello"));
+        assert!(only_text.empty_pages.is_empty());
+        assert_eq!(only_text.page_count, 3);
+    }
+
+    #[test]
+    fn convert_pages_out_of_range_is_an_error() {
+        let bytes = text_then_blank_pdf();
+        let err = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                pages: Some("4"),
+                ..ConvertOptions::default()
+            },
+        )
+        .err()
+        .expect("out-of-range page");
+        assert!(err.to_string().contains("out of range"), "{err}");
+    }
+
+    #[test]
+    fn convert_pages_numbers_images_from_the_selection() {
+        let bytes = text_and_image_pdf();
+        let result = convert_pdf_to_markdown(
+            &bytes,
+            &ConvertOptions {
+                include_page_breaks: false,
+                image_dir: Some("figs"),
+                pages: Some("2"),
+            },
+        )
+        .unwrap();
+        assert!(!result.markdown.contains("Hello"));
+        assert!(result.markdown.contains("![](figs/img-001.jpg)"));
+        assert_eq!(result.empty_pages, vec![2]);
+        assert_eq!(result.page_count, 2);
+        assert_eq!(result.images.len(), 1);
+        assert_eq!(result.images[0].filename, "img-001.jpg");
+        assert_eq!(result.images[0].bytes, b"JPG");
     }
 
     #[test]
@@ -689,6 +781,7 @@ mod tests {
             &ConvertOptions {
                 include_page_breaks: false,
                 image_dir: Some("figs"),
+                pages: None,
             },
         )
         .unwrap();
@@ -703,6 +796,7 @@ mod tests {
             &ConvertOptions {
                 include_page_breaks: false,
                 image_dir: Some("my figures"),
+                pages: None,
             },
         )
         .unwrap();
@@ -809,6 +903,25 @@ stream
         crate::pdf::test_pdf::build_xref_pdf(&body)
     }
 
+    fn content_pdf(content: &[u8]) -> Vec<u8> {
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+4 0 obj <</Length {}>>
+stream
+",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        body.extend_from_slice(b"5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n");
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
     #[test]
     fn convert_symbol_font_without_encoding_emits_greek_and_math() {
         let bytes = encoded_text_pdf("Symbol", None, &[0x41, 0x70, 0xA5]);
@@ -840,5 +953,27 @@ stream
         );
         let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
         assert!(out.markdown.contains("A1\u{00BD}fi"), "{}", out.markdown);
+    }
+
+    #[test]
+    fn convert_actual_text_replaces_glyph_sequence() {
+        let bytes =
+            content_pdf(b"BT /F1 12 Tf /Span << /ActualText (fi) >> BDC (f) Tj (i) Tj EMC ET");
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("fi"), "{}", out.markdown);
+        assert!(!out.markdown.contains("fi fi"));
+    }
+
+    #[test]
+    fn convert_actual_text_utf16be_and_nested_spans() {
+        let bytes = content_pdf(
+            b"BT /F1 12 Tf /Span << /ActualText <FEFF00410042> >> BDC (xx) Tj EMC \
+              /Span << /ActualText (OUTER) >> BDC /Span << /ActualText (INNER) >> BDC (z) Tj EMC EMC ET",
+        );
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("AB"), "{}", out.markdown);
+        assert!(out.markdown.contains("OUTER"), "{}", out.markdown);
+        assert!(!out.markdown.contains("INNER"), "{}", out.markdown);
+        assert!(!out.markdown.contains("xx"), "{}", out.markdown);
     }
 }

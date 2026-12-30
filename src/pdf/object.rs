@@ -33,10 +33,9 @@ macro_rules! accessors {
 }
 
 impl Object {
-    // `as_string`, `as_real`, and `is_null` round out the variants —
-    // they're only consumed by the test suite today, but keeping them on
-    // the public surface lets future callers extract any Object kind
-    // without reaching inside the enum.
+    // `is_null` rounds out the variants. It is only consumed by the test
+    // suite today, but keeping it on the public surface lets future callers
+    // extract any Object kind without reaching inside the enum.
     accessors! {
         as_dict(Dictionary) -> &Dictionary = |d| d;
         as_array(Array) -> &[Object] = |a| a;

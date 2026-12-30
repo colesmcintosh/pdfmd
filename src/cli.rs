@@ -22,6 +22,11 @@ OPTIONS:
         --extract-images <DIR>      Save supported embedded images into DIR
                                     (JPEG, JPEG 2000, rasters as PNG)
                                     and reference them inline.
+        --pages <SPEC>              Convert only these 1-based pages.
+                                    SPEC is a page (`3`), a closed range
+                                    (`3-5`), an open end (`7-`), or a comma
+                                    list (`1,3-5`). Out-of-range pages are
+                                    an error.
     -h, --help                      Print this help.
     -V, --version                   Print version information.
 ";
@@ -31,6 +36,7 @@ struct Cli {
     output: Option<PathBuf>,
     page_breaks: bool,
     extract_images: Option<PathBuf>,
+    pages: Option<String>,
 }
 
 /// A lightweight argv parser: enough for the supported flags, no dependency.
@@ -42,6 +48,7 @@ fn parse_args() -> Result<Option<Cli>, String> {
     let mut output: Option<PathBuf> = None;
     let mut page_breaks = false;
     let mut extract_images: Option<PathBuf> = None;
+    let mut pages: Option<String> = None;
 
     let mut options_ended = false;
     let mut args = std::env::args_os().skip(1);
@@ -71,11 +78,23 @@ fn parse_args() -> Result<Option<Cli>, String> {
                     .ok_or_else(|| "missing value for --extract-images".to_string())?;
                 extract_images = Some(PathBuf::from(value));
             }
+            Some("--pages") => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --pages".to_string())?;
+                pages = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| "--pages value must be valid UTF-8".to_string())?,
+                );
+            }
             Some(flag) if flag.starts_with('-') && flag != "-" => {
                 if let Some(value) = flag.strip_prefix("--output=") {
                     output = Some(PathBuf::from(value));
                 } else if let Some(value) = flag.strip_prefix("--extract-images=") {
                     extract_images = Some(PathBuf::from(value));
+                } else if let Some(value) = flag.strip_prefix("--pages=") {
+                    pages = Some(value.to_string());
                 } else {
                     return Err(format!("unknown flag: {flag}"));
                 }
@@ -98,6 +117,7 @@ fn parse_args() -> Result<Option<Cli>, String> {
         output,
         page_breaks,
         extract_images,
+        pages,
     }))
 }
 
@@ -256,6 +276,7 @@ fn execute(cli: Cli) -> Result<(), String> {
     let opts = ConvertOptions {
         include_page_breaks: cli.page_breaks,
         image_dir: image_dir_str,
+        pages: cli.pages.as_deref(),
     };
     let result = convert_pdf_to_markdown(&bytes, &opts).map_err(|e| e.to_string())?;
 
@@ -300,6 +321,7 @@ mod tests {
             output,
             page_breaks: false,
             extract_images,
+            pages: None,
         }
     }
 

@@ -1,7 +1,7 @@
 //! Ruled (path rects) and borderless (aligned x-columns) GFM tables.
 
 use super::escape::escape_cell;
-use super::lines::is_caption_line;
+use super::lines::{is_bullet_item, is_caption_line, is_ordered_item};
 use super::{plain_line, text_size, VLine};
 use crate::extract::layout::{PathRect, Span, SpanKind};
 
@@ -422,29 +422,88 @@ fn borderless_run(lines: &[VLine<'_>]) -> Option<(usize, String)> {
     {
         return None;
     }
-    if looks_like_bullet_list(&grid) || looks_like_split_prose(&grid, &columns) {
+    if looks_like_bullet_list(&grid)
+        || looks_like_list_rows(&lines[..consumed])
+        || looks_like_split_prose(&grid, &columns)
+    {
         return None;
     }
     let md = render_gfm(&grid)?;
     Some((consumed, md))
 }
 
-/// A 2-column grid where column 0 is just a repeated bullet glyph (`o`, `•`, `-`)
-/// is an indented list with a wide tab, not a table.
+/// Bullet glyphs that PDFs draw as their own span, including the `o`
+/// sub-bullet used by some standards documents.
+fn is_bullet_glyph(cell: &str) -> bool {
+    matches!(
+        cell.trim(),
+        "•" | "◦"
+            | "○"
+            | "●"
+            | "▪"
+            | "▫"
+            | "■"
+            | "□"
+            | "‣"
+            | "⁃"
+            | "-"
+            | "*"
+            | "–"
+            | "—"
+            | "o"
+    )
+}
+
+fn row_starts_with_bullet(row: &[String]) -> bool {
+    row.iter()
+        .find(|c| !c.trim().is_empty())
+        .is_some_and(|c| is_bullet_glyph(c) || is_bullet_item(c))
+}
+
+fn joined_row(row: &[String]) -> String {
+    row.iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A grid whose rows are list items — a repeated bullet glyph in the left
+/// column, nested bullets that leave that column empty, or mixed markers —
+/// is a list with hanging indents, not a table.
 fn looks_like_bullet_list(grid: &[Vec<String>]) -> bool {
-    if grid.first().map_or(0, Vec::len) != 2 || grid.len() < 2 {
+    if grid.len() < 2 {
         return false;
     }
-    let markers = grid
+    let markers = grid.iter().filter(|r| row_starts_with_bullet(r)).count();
+    if markers * 5 >= grid.len() * 4 {
+        return true;
+    }
+    let starters = grid
         .iter()
         .filter(|r| {
-            matches!(
-                r[0].as_str(),
-                "•" | "◦" | "○" | "●" | "▪" | "▫" | "-" | "*" | "o"
-            )
+            let joined = joined_row(r);
+            is_bullet_item(&joined) || is_ordered_item(&joined)
         })
         .count();
-    markers * 5 >= grid.len() * 4
+    starters * 5 >= grid.len() * 4
+}
+
+/// Source lines whose joined text is a list starter. Nested bullets often
+/// split the parent marker into its own cell while the child marker stays
+/// glued to the item, so the grid alone can look tabular.
+fn looks_like_list_rows(lines: &[VLine<'_>]) -> bool {
+    if lines.len() < 2 {
+        return false;
+    }
+    let starters = lines
+        .iter()
+        .filter(|l| {
+            let plain = plain_line(l);
+            is_bullet_item(&plain) || is_ordered_item(&plain)
+        })
+        .count();
+    starters * 5 >= lines.len() * 4
 }
 
 /// Two lines of justified prose can align at a wide inter-sentence gap
@@ -1121,9 +1180,27 @@ mod tests {
             vec!["o".into(), "Item one".into()],
             vec!["o".into(), "Item two".into()],
         ]));
+        assert!(looks_like_bullet_list(&[
+            vec!["•".into(), "Parse the file header".into()],
+            vec!["".into(), "• Check the PDF magic bytes".into()],
+            vec!["".into(), "• Locate the startxref offset".into()],
+            vec!["•".into(), "Walk the page tree".into()],
+        ]));
+        assert!(looks_like_bullet_list(&[
+            vec!["–".into(), "En-dash item".into()],
+            vec!["–".into(), "Another item".into()],
+        ]));
         assert!(!looks_like_bullet_list(&[
             vec!["A".into(), "1".into()],
             vec!["B".into(), "2".into()],
+        ]));
+        assert!(!looks_like_bullet_list(&[
+            vec!["Model".into(), "Score".into()],
+            vec!["Base".into(), "27.3".into()],
+        ]));
+        assert!(!looks_like_bullet_list(&[
+            vec!["OpenAI GPT".into(), "-".into(), "78.0".into()],
+            vec!["BERT-Base".into(), "81.6".into(), "-".into()],
         ]));
 
         let cols = [(72.0, 130.0), (145.0, 260.0)];

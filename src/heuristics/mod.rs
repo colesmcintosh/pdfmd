@@ -32,21 +32,36 @@ pub fn format_page(raw: &str) -> String {
 }
 
 /// Format each page from positioned spans. Empty pages stay empty strings.
+#[cfg(test)]
 pub fn format_pages(pages: &[PageLayout], roles: &RoleMap) -> Vec<String> {
+    format_pages_with_indices(pages, roles, None)
+}
+
+/// Like [`format_pages`], but `page_indices` names the original 0-based
+/// document page for each layout so tagged-PDF roles still resolve after a
+/// page selection dropped the others.
+pub fn format_pages_with_indices(
+    pages: &[PageLayout],
+    roles: &RoleMap,
+    page_indices: Option<&[usize]>,
+) -> Vec<String> {
     let (headers, footers) = running_margins(pages);
     // Unwrapped `foo-bar` anywhere in the document is evidence that a
     // line-end `foo-` / `bar` wrap is a compound, not a soft hyphen.
     let compounds = collect_hyphen_compounds(pages);
     let n = pages.len();
+    let original = |i: usize| page_indices.map(|idx| idx[i]).unwrap_or(i);
     if n <= 4 {
         return pages
             .iter()
             .enumerate()
-            .map(|(i, page)| format_page_layout(page, i, roles, &headers, &footers, &compounds))
+            .map(|(i, page)| {
+                format_page_layout(page, original(i), roles, &headers, &footers, &compounds)
+            })
             .collect();
     }
     crate::util::parallel_map(pages, |i, page| {
-        format_page_layout(page, i, roles, &headers, &footers, &compounds)
+        format_page_layout(page, original(i), roles, &headers, &footers, &compounds)
     })
 }
 
@@ -256,15 +271,18 @@ fn format_column_text(
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if let Some((n, table)) = tables::table_at(&lines, i) {
-            out.push(table);
-            i += n;
-            continue;
+        let start_plain = plain_line(&lines[i]);
+        // Nested bullets line up like a 2-column table (marker | text, then
+        // indented children). List reconstruction owns those blocks.
+        if !is_list_starter(&start_plain) {
+            if let Some((n, table)) = tables::table_at(&lines, i) {
+                out.push(table);
+                i += n;
+                continue;
+            }
         }
         let start = i;
-        let start_plain = plain_line(&lines[start]);
-        let start_bullet = is_bullet_item(&start_plain);
-        let start_ordered = is_ordered_item(&start_plain);
+        let start_list = is_list_starter(&start_plain);
         i += 1;
         while i < lines.len() {
             let dy = (lines[i - 1].y - lines[i].y).abs();
@@ -291,16 +309,15 @@ fn format_column_text(
             {
                 break;
             }
-            if (!start_bullet && is_bullet_item(&cur_plain))
-                || (!start_ordered && is_ordered_item(&cur_plain))
-            {
+            // Mixed nested lists keep going; a list that starts after prose does not.
+            if !start_list && is_list_starter(&cur_plain) {
                 break;
             }
             // A quoted Markdown heading line stays on its own.
             if opens_with_hash(&lines[i - 1]) || opens_with_hash(&lines[i]) {
                 break;
             }
-            if tables::table_at(&lines, i).is_some() {
+            if !is_list_starter(&cur_plain) && tables::table_at(&lines, i).is_some() {
                 break;
             }
             i += 1;
@@ -328,20 +345,22 @@ fn format_line_block(
     }
     let first_plain = plain_line(&lines[0]);
     if is_bullet_item(&first_plain) {
-        return format_wrapped_list(lines, is_bullet_item, compounds);
+        return format_wrapped_list(lines, page_idx, roles, compounds);
     }
     if is_ordered_item(&first_plain) {
         let ordered_count = lines
             .iter()
             .filter(|l| is_ordered_item(&plain_line(l)))
             .count();
+        let nested_bullet = lines.iter().any(|l| is_bullet_item(&plain_line(l)));
         if ordered_count >= 2
+            || nested_bullet
             || (lines.len() == 1
                 && !is_bold_line(&lines[0])
                 && text_size(&lines[0]) < median * 1.15
                 && line_role(&lines[0], page_idx, roles).is_none())
         {
-            return format_wrapped_list(lines, is_ordered_item, compounds);
+            return format_wrapped_list(lines, page_idx, roles, compounds);
         }
     }
     if lines.len() >= 2 && lines.iter().all(is_mono_line) {
@@ -383,29 +402,123 @@ fn format_line_block(
     escape_paragraph(join_paragraph(lines, compounds))
 }
 
+/// em-fraction of starter jitter that still counts as the same nest level.
+const LIST_NEST_TOLERANCE_EM: f32 = 0.6;
+
+fn is_list_starter(line: &str) -> bool {
+    is_bullet_item(line) || is_ordered_item(line)
+}
+
 fn format_wrapped_list(
     lines: &[VLine<'_>],
-    starts_item: fn(&str) -> bool,
+    page_idx: usize,
+    roles: &RoleMap,
     compounds: &HashSet<String>,
 ) -> String {
-    let mut items: Vec<String> = Vec::new();
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
     let mut start = 0usize;
     while start < lines.len() {
         let mut end = start + 1;
-        while end < lines.len() && !starts_item(&plain_line(&lines[end])) {
+        while end < lines.len() && !is_list_starter(&plain_line(&lines[end])) {
             end += 1;
         }
+        chunks.push((start, end));
+        start = end;
+    }
+
+    let tagged_depths: Vec<Option<u8>> = chunks
+        .iter()
+        .map(|&(s, _)| tagged_list_depth(&lines[s], page_idx, roles))
+        .collect();
+    let tagged_base = tagged_depths.iter().copied().flatten().min();
+    let base_x = chunks
+        .iter()
+        .map(|&(s, _)| line_x(&lines[s]))
+        .fold(f32::MAX, f32::min);
+    let mut x_levels = vec![base_x];
+    let mut marker_widths: Vec<usize> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
+
+    for (i, &(start, end)) in chunks.iter().enumerate() {
         let chunk = &lines[start..end];
         let styled = join_paragraph(chunk, compounds);
-        let formatted = if starts_item(&styled) {
+        let formatted = if is_list_starter(&styled) {
             format_list_item(&styled)
         } else {
             format_list_item(&escape_inline(&join_plain_lines(chunk, compounds)))
         };
-        items.push(formatted);
-        start = end;
+        let size = text_size(&lines[start]).max(1.0);
+        let tol = size * LIST_NEST_TOLERANCE_EM;
+        let level = if let (Some(depth), Some(base)) = (tagged_depths[i], tagged_base) {
+            (depth.saturating_sub(base) as usize).min(marker_widths.len())
+        } else {
+            nest_level_from_x(line_x(&lines[start]), tol, &mut x_levels).min(marker_widths.len())
+        };
+        while marker_widths.len() > level {
+            marker_widths.pop();
+        }
+        let indent: usize = marker_widths.iter().sum();
+        let width = list_marker_columns(&formatted);
+        let mut item = String::with_capacity(indent + formatted.len());
+        for _ in 0..indent {
+            item.push(' ');
+        }
+        item.push_str(&formatted);
+        items.push(item);
+        if marker_widths.len() == level {
+            marker_widths.push(width);
+        } else {
+            marker_widths[level] = width;
+        }
     }
     items.join("\n")
+}
+
+fn tagged_list_depth(line: &VLine<'_>, page_idx: usize, roles: &RoleMap) -> Option<u8> {
+    match line_role(line, page_idx, roles) {
+        Some(Role::List(d) | Role::ListItem(d)) => Some(d.max(1)),
+        _ => None,
+    }
+}
+
+fn line_x(line: &VLine<'_>) -> f32 {
+    line.spans
+        .iter()
+        .find(|s| s.kind == SpanKind::Text && !s.text.trim().is_empty())
+        .map(|s| s.x)
+        .unwrap_or(0.0)
+}
+
+fn nest_level_from_x(x: f32, tol: f32, levels: &mut Vec<f32>) -> usize {
+    if levels.is_empty() {
+        levels.push(x);
+        return 0;
+    }
+    while levels.len() > 1 && x + tol < levels[levels.len() - 1] {
+        levels.pop();
+    }
+    let current = levels[levels.len() - 1];
+    if x > current + tol {
+        levels.push(x);
+    }
+    levels.len() - 1
+}
+
+/// CommonMark content column: `- ` is 2, `1. ` is 3, `10. ` is 4.
+fn list_marker_columns(item: &str) -> usize {
+    if item.starts_with("- ") {
+        return 2;
+    }
+    let digits = item.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && item
+            .get(digits..)
+            .is_some_and(|rest| rest.starts_with(". "))
+    {
+        digits + 2
+    } else {
+        2
+    }
 }
 
 // Detection stays on the plain text; the rendered title keeps scripts and links.
@@ -1448,6 +1561,23 @@ mod tests {
     }
 
     #[test]
+    fn format_pages_with_indices_uses_original_page_for_roles() {
+        let mut span = sp("Tagged", 50.0, 700.0, 12.0);
+        span.mcid = Some(1);
+        let page = PageLayout {
+            text: String::new(),
+            spans: vec![span],
+            rects: Vec::new(),
+        };
+        let mut roles = RoleMap::new();
+        roles.insert((4, 1), Role::Heading(2));
+        let md = format_pages_with_indices(std::slice::from_ref(&page), &roles, Some(&[4]));
+        assert_eq!(md[0], "## Tagged");
+        let missed = format_pages(&[page], &roles);
+        assert_eq!(missed[0], "Tagged");
+    }
+
+    #[test]
     fn bold_and_italic_wrap() {
         let mut bold = sp("bold word.", 50.0, 700.0, 12.0);
         bold.bold = true;
@@ -1588,6 +1718,14 @@ mod tests {
             rects: Vec::new(),
         };
         format_pages(&[page], &HashMap::new()).remove(0)
+    }
+
+    /// Marker and item text as separate spans, with a hanging-indent gap
+    /// wide enough that borderless-table detection would otherwise split them.
+    fn hung(marker: &str, mx: f32, text: &str, tx: f32, y: f32) -> [Span; 2] {
+        let mut item = sp(text, tx, y, 10.0);
+        item.space_before = true;
+        [sp(marker, mx, y, 10.0), item]
     }
 
     fn styled(mut span: Span, bold: bool, italic: bool) -> Span {
@@ -2112,5 +2250,142 @@ mod tests {
 
         let single_ordered = page_of(vec![sp("1. standalone item", 20.0, 700.0, 10.0)]);
         assert_eq!(single_ordered, "1. standalone item");
+    }
+
+    #[test]
+    fn nested_bullets_indent_from_starter_x() {
+        let md = page_of(vec![
+            sp("\u{2022} Parent one", 20.0, 700.0, 10.0),
+            sp("\u{2022} Nested A", 38.0, 686.0, 10.0),
+            sp("\u{2022} Nested B", 38.0, 672.0, 10.0),
+            sp("\u{2022} Parent two", 20.0, 658.0, 10.0),
+        ]);
+        assert_eq!(md, "- Parent one\n  - Nested A\n  - Nested B\n- Parent two");
+    }
+
+    #[test]
+    fn hung_nested_bullets_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("\u{2022}", 20.0, "Parent one", 48.0, 700.0));
+        spans.extend(hung("\u{2022}", 48.0, "Nested A", 76.0, 686.0));
+        spans.extend(hung("\u{2022}", 48.0, "Nested B", 76.0, 672.0));
+        spans.extend(hung("\u{2022}", 20.0, "Parent two", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(md, "- Parent one\n  - Nested A\n  - Nested B\n- Parent two");
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn hung_three_level_bullets_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("\u{2022}", 20.0, "Level one", 48.0, 700.0));
+        spans.extend(hung("\u{25E6}", 48.0, "Level two", 76.0, 686.0));
+        spans.extend(hung("-", 76.0, "Level three", 104.0, 672.0));
+        spans.extend(hung("\u{2022}", 20.0, "Level one again", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(
+            md,
+            "- Level one\n  - Level two\n    - Level three\n- Level one again"
+        );
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn hung_mixed_bullets_and_numbers_are_lists_not_tables() {
+        let mut spans = Vec::new();
+        spans.extend(hung("1.", 20.0, "Ordered parent", 48.0, 700.0));
+        spans.extend(hung("\u{2022}", 48.0, "Bullet child", 76.0, 686.0));
+        spans.extend(hung("1.", 76.0, "Ordered grandchild", 104.0, 672.0));
+        spans.extend(hung("2.", 20.0, "Ordered sibling", 48.0, 658.0));
+        let md = page_of(spans);
+        assert_eq!(
+            md,
+            "1. Ordered parent\n   - Bullet child\n     1. Ordered grandchild\n2. Ordered sibling"
+        );
+        assert!(!md.contains('|'), "{md}");
+    }
+
+    #[test]
+    fn two_column_borderless_table_stays_a_table() {
+        let md = page_of(vec![
+            sp("Model", 20.0, 700.0, 10.0),
+            sp("Score", 120.0, 700.0, 10.0),
+            sp("Base", 20.0, 686.0, 10.0),
+            sp("27.3", 120.0, 686.0, 10.0),
+            sp("Big", 20.0, 672.0, 10.0),
+            sp("28.4", 120.0, 672.0, 10.0),
+        ]);
+        assert!(md.contains("| Model | Score |"), "{md}");
+        assert!(md.contains("| Base | 27.3 |"), "{md}");
+        assert!(md.contains("| Big | 28.4 |"), "{md}");
+        assert!(!md.contains("\n- "), "{md}");
+    }
+
+    #[test]
+    fn three_level_nested_lists_use_commonmark_indent() {
+        let md = page_of(vec![
+            sp("1. Ordered parent", 20.0, 700.0, 10.0),
+            sp("\u{2022} Bullet child", 40.0, 686.0, 10.0),
+            sp("1. Ordered grandchild", 60.0, 672.0, 10.0),
+            sp("2. Ordered sibling", 20.0, 658.0, 10.0),
+        ]);
+        assert_eq!(
+            md,
+            "1. Ordered parent\n   - Bullet child\n     1. Ordered grandchild\n2. Ordered sibling"
+        );
+    }
+
+    #[test]
+    fn wrapped_nested_item_joins_continuation() {
+        let md = page_of(vec![
+            sp("\u{2022} Parent wraps onto", 20.0, 700.0, 10.0),
+            sp("a second parent line", 32.0, 686.0, 10.0),
+            sp("\u{2022} Nested wraps onto", 40.0, 672.0, 10.0),
+            sp("a second nested line", 52.0, 658.0, 10.0),
+        ]);
+        assert_eq!(
+            md,
+            "- Parent wraps onto a second parent line\n  - Nested wraps onto a second nested line"
+        );
+    }
+
+    #[test]
+    fn indented_paragraph_is_not_a_list() {
+        let md = page_of(vec![
+            sp("This paragraph starts at the margin.", 20.0, 700.0, 10.0),
+            sp(
+                "This indented line is still prose, not a list.",
+                48.0,
+                686.0,
+                10.0,
+            ),
+            sp(
+                "And it wraps once more at the same indent.",
+                48.0,
+                672.0,
+                10.0,
+            ),
+        ]);
+        assert!(!md.contains("\n- "), "{md}");
+        assert!(!md.starts_with("- "), "{md}");
+        assert!(md.contains("indented line is still prose"), "{md}");
+    }
+
+    #[test]
+    fn tagged_list_depth_nests_even_when_x_matches() {
+        let mut parent = sp("\u{2022} Tagged parent", 20.0, 700.0, 10.0);
+        parent.mcid = Some(1);
+        let mut child = sp("\u{2022} Tagged child", 20.0, 686.0, 10.0);
+        child.mcid = Some(2);
+        let page = PageLayout {
+            text: String::new(),
+            spans: vec![parent, child],
+            rects: Vec::new(),
+        };
+        let mut roles = RoleMap::new();
+        roles.insert((0, 1), Role::ListItem(1));
+        roles.insert((0, 2), Role::ListItem(2));
+        let md = format_pages(&[page], &roles);
+        assert_eq!(md[0], "- Tagged parent\n  - Tagged child");
     }
 }

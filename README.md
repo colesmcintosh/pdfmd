@@ -45,6 +45,7 @@ Other archives: `pdfmd-aarch64-unknown-linux-musl.tar.gz`, `pdfmd-x86_64-apple-d
 pdfmd input.pdf                             # markdown to stdout
 pdfmd input.pdf -o out.md                   # write to file
 pdfmd input.pdf --page-breaks               # insert `---` between pages
+pdfmd input.pdf --pages 1,3-5               # convert only these 1-based pages
 pdfmd -- -report.pdf                       # convert a filename starting with a dash
 pdfmd input.pdf --extract-images figs -o out.md
 cat input.pdf | pdfmd -                     # read from stdin
@@ -52,6 +53,8 @@ pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
 Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, and encodes other supported rasters to PNG with the in-crate encoder. That includes DeviceGray, DeviceRGB, and DeviceCMYK at 1, 2, 4, 8, or 16 bits per component (16-bit samples are downsampled to 8), `/Indexed` images with a Gray/RGB/CMYK base (written as palette PNGs), `/ImageMask` 1-bit stencils as grayscale, and `/ICCBased` spaces whose `/N` is 1, 3, or 4. Soft masks and full ICC profiles are skipped. Extraction follows nested Form XObjects and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
+
+`--pages` takes a 1-based inclusive selection: a single page (`3`), a closed range (`3-5`), an open-ended range (`7-`), or a comma list (`1,3-5`). Pages outside the document are an error. Unselected pages are skipped before extraction. `empty_pages` still uses original document page numbers. Images from the selected pages are numbered from `img-001`.
 
 ### Exit status and errors
 
@@ -64,6 +67,7 @@ A failure exits with status 1 and writes the diagnostic to stderr, so `pdfmd in.
 | Arguments | An option is unknown, a required value or input is missing, or an extra input is given. |
 | Input file | The file is missing or cannot be read. |
 | PDF parsing | The input is not a PDF. |
+| Page selection | `--pages` is malformed, names page 0, or names a page outside the document. |
 | Output path | The Markdown file or extracted images cannot be written to the requested `--output` path or `--extract-images` directory. |
 | Output pipe | Writing to stdout fails because the reader closed the pipe. |
 | URL input | `curl` cannot be found on `PATH` or the fetch fails. |
@@ -78,6 +82,8 @@ use pdfmd::{convert_pdf_to_markdown, ConvertOptions};
 let result = convert_pdf_to_markdown(&pdf_bytes, &ConvertOptions::default())?;
 print!("{}", result.markdown); // result.images is populated when image_dir is set
 // result.empty_pages lists 1-based pages that yielded no text
+// result.page_count is the document total, including pages skipped by `pages`
+// ConvertOptions { pages: Some("1,3-5"), ..ConvertOptions::default() }
 ```
 
 ### Python
@@ -93,9 +99,10 @@ pip install ./python
 ```python
 import pdfmd
 
-result = pdfmd.convert_file("paper.pdf", page_breaks=True, image_dir="figs")
+result = pdfmd.convert_file("paper.pdf", page_breaks=True, image_dir="figs", pages="1,3-5")
 print(result.markdown)
 print(result.empty_pages)  # 1-based pages with no text layer
+print(result.page_count)   # document total, including skipped pages
 result.write_images("figs")
 
 # Batch conversion across a thread pool (returns results in input order)
@@ -111,9 +118,13 @@ PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
+
+/* Page selection: NULL converts every page. pdfmd_convert stays available. */
+PdfmdResult *sel = pdfmd_convert_ex(bytes, len, false, NULL, "1,3-5");
+pdfmd_result_free(sel);
 ```
 
-All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0.
+All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0. `page_count` is the document total, including pages skipped by a selection.
 
 ## Markdown reconstruction
 
@@ -122,7 +133,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 - **Columns & bands:** reads multi-column pages left-to-right, top-to-bottom, keeping full-width titles, captions, and tables whole in place while separating side-by-side column tables.
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
 - **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
-- **Text & margins:** preserves bullet/ordered lists (including wrapped multi-line items), bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
+- **Text & margins:** reconstructs nested bullet and ordered lists from starter indent (and tagged-PDF `/L` `/LI` roles when present), including wrapped multi-line items and mixed list types, plus bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
 - **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
 - **Links:** `/Link` annotations with a `/URI` action become `[text](uri)` when painted text falls inside the annotation `/Rect`. Only `http`, `https`, and `mailto` destinations are emitted; other schemes stay plain text. Wrapped multi-line runs of the same URI merge into one link. Internal `/GoTo` and `/Dest` links are omitted: Markdown has no PDF named-destination target.
 
@@ -170,7 +181,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-612 Rust tests (501 library unit + 26 CLI + 33 integration + 47 end-to-end quality + 5 scorer unit tests) plus 39 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`).
+690 Rust tests (568 library unit + 26 CLI + 35 integration + 56 end-to-end quality + 5 scorer unit tests) plus 42 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Four additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -191,7 +202,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 ## Architecture
 
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
-- `src/extract/` — encodings, glyph tables, `ToUnicode` CMaps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
+- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
 - `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
 - `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
 
@@ -200,7 +211,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
-- Fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs.
+- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined CJK CMaps and collections such as Adobe-Japan1 are not loaded; those fonts still need ToUnicode.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
 - URI links come from `/Link` annotations. Internal `/GoTo` / `/Dest` jumps, other annotation subtypes, and a general annotation toolkit are out of scope.
 

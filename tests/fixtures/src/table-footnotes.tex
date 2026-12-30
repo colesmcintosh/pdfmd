@@ -1,0 +1,27 @@
+% Simple table plus footnotes.
+% Build: pdflatex table-footnotes.tex
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\pagestyle{empty}
+\begin{document}
+\section*{Table and Footnotes Fixture}
+
+Body text cites a measurement.\footnote{The first footnote explains the measurement source.}
+A second sentence carries another note.\footnote{The second footnote records the rounding rule.}
+
+\begin{center}
+\begin{tabular}{|l|r|r|}
+\hline
+Metric & Count & Share \\
+\hline
+Inflate & 12 & 21\% \\
+Extract & 28 & 48\% \\
+Format & 18 & 31\% \\
+\hline
+\end{tabular}
+\end{center}
+
+Table 1: Stage timings for the fixture document.
+
+Closing paragraph after the table and footnotes.
+\end{document}

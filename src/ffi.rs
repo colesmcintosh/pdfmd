@@ -9,6 +9,8 @@
 //! implied, because extracted text may legitimately contain any byte.
 //! [`pdfmd_convert`] always returns a non-null [`PdfmdResult`] that the
 //! caller must hand back to [`pdfmd_result_free`] exactly once.
+//! [`pdfmd_convert_ex`] is the same conversion with a page selection;
+//! `pdfmd_convert` stays for callers built against the older signature.
 //!
 //! ```c
 //! PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
@@ -52,6 +54,9 @@ pub struct PdfmdResult {
     /// offsets for callers built against an older header.
     pub empty_pages: *const usize,
     pub empty_page_count: usize,
+    /// Total pages in the document, including pages skipped by a selection.
+    /// Appended so earlier field offsets stay the same. 0 on failure.
+    pub page_count: usize,
 }
 
 /// Backing storage for the pointers in a [`PdfmdResult`]. Boxed before any
@@ -94,6 +99,30 @@ pub unsafe extern "C" fn pdfmd_convert(
     page_breaks: bool,
     image_dir: *const c_char,
 ) -> *mut PdfmdResult {
+    pdfmd_convert_ex(bytes, len, page_breaks, image_dir, std::ptr::null())
+}
+
+/// Convert with an optional 1-based page selection.
+///
+/// `pages` is either null (every page) or a NUL-terminated UTF-8 spec in the
+/// same form as [`ConvertOptions::pages`]: `3`, `3-5`, `7-`, or `1,3-5`.
+/// Out-of-range pages are reported as an error on the result.
+///
+/// Never returns null. The result must be released with
+/// [`pdfmd_result_free`].
+///
+/// # Safety
+///
+/// Same as [`pdfmd_convert`]. `pages`, when non-null, must point to a
+/// NUL-terminated string that stays valid for this call.
+#[no_mangle]
+pub unsafe extern "C" fn pdfmd_convert_ex(
+    bytes: *const u8,
+    len: usize,
+    page_breaks: bool,
+    image_dir: *const c_char,
+    pages: *const c_char,
+) -> *mut PdfmdResult {
     if bytes.is_null() && len != 0 {
         return failure("null input pointer".to_string());
     }
@@ -107,6 +136,15 @@ pub unsafe extern "C" fn pdfmd_convert(
         }
     };
 
+    let page_spec = if pages.is_null() {
+        None
+    } else {
+        match std::ffi::CStr::from_ptr(pages).to_str() {
+            Ok(s) => Some(s),
+            Err(_) => return failure("pages is not valid UTF-8".to_string()),
+        }
+    };
+
     let input = if bytes.is_null() {
         &[][..]
     } else {
@@ -115,20 +153,26 @@ pub unsafe extern "C" fn pdfmd_convert(
     let opts = ConvertOptions {
         include_page_breaks: page_breaks,
         image_dir: dir,
+        pages: page_spec,
     };
 
     match convert_pdf_to_markdown(input, &opts) {
-        Ok(result) => success(result.markdown, result.images, result.empty_pages),
+        Ok(result) => success(
+            result.markdown,
+            result.images,
+            result.empty_pages,
+            result.page_count,
+        ),
         Err(e) => failure(e.to_string()),
     }
 }
 
-/// Release a result returned by [`pdfmd_convert`].
+/// Release a result returned by [`pdfmd_convert`] or [`pdfmd_convert_ex`].
 ///
 /// # Safety
 ///
-/// `result` must be a pointer from [`pdfmd_convert`] that has not already
-/// been freed. Null is accepted and ignored.
+/// `result` must be a pointer from [`pdfmd_convert`] or [`pdfmd_convert_ex`]
+/// that has not already been freed. Null is accepted and ignored.
 #[no_mangle]
 pub unsafe extern "C" fn pdfmd_result_free(result: *mut PdfmdResult) {
     if result.is_null() {
@@ -142,6 +186,7 @@ fn success(
     markdown: String,
     images: Vec<ExtractedImage>,
     empty_pages: Vec<usize>,
+    page_count: usize,
 ) -> *mut PdfmdResult {
     // Box first: the pointers below have to name the final heap addresses.
     let mut owned = Box::new(Owned {
@@ -184,6 +229,7 @@ fn success(
         owner: Box::into_raw(owned) as *mut c_void,
         empty_pages,
         empty_page_count,
+        page_count,
     };
     Box::into_raw(Box::new(result))
 }
@@ -205,6 +251,7 @@ fn failure(message: String) -> *mut PdfmdResult {
         owner: Box::into_raw(owned) as *mut c_void,
         empty_pages: std::ptr::null(),
         empty_page_count: 0,
+        page_count: 0,
     };
     Box::into_raw(Box::new(result))
 }
@@ -248,6 +295,7 @@ mod tests {
             assert_eq!((*result).image_count, 0);
             assert_eq!((*result).empty_page_count, 0);
             assert!((*result).empty_pages.is_null());
+            assert!((*result).page_count > 0);
             pdfmd_result_free(result);
         }
     }
@@ -298,6 +346,7 @@ mod tests {
             assert_eq!(error.unwrap(), crate::Error::NotPdf.to_string());
             assert_eq!((*result).empty_page_count, 0);
             assert!((*result).empty_pages.is_null());
+            assert_eq!((*result).page_count, 0);
             pdfmd_result_free(result);
         }
     }
@@ -356,6 +405,68 @@ mod tests {
             assert_eq!((*result).empty_page_count, 1);
             let pages = std::slice::from_raw_parts((*result).empty_pages, 1);
             assert_eq!(pages, &[1]);
+            assert_eq!((*result).page_count, 1);
+            pdfmd_result_free(result);
+        }
+    }
+
+    #[test]
+    fn convert_ex_selects_pages_and_keeps_the_legacy_entry_point() {
+        let bytes = fixture();
+        let pages = std::ffi::CString::new("1").unwrap();
+        unsafe {
+            let selected = pdfmd_convert_ex(
+                bytes.as_ptr(),
+                bytes.len(),
+                false,
+                std::ptr::null(),
+                pages.as_ptr(),
+            );
+            let (markdown, error) = parts(selected);
+            assert!(error.is_none());
+            assert!(!markdown.unwrap().is_empty());
+            assert!((*selected).page_count > 1);
+            pdfmd_result_free(selected);
+
+            let all = pdfmd_convert(bytes.as_ptr(), bytes.len(), false, std::ptr::null());
+            assert!((*all).page_count > 1);
+            pdfmd_result_free(all);
+        }
+    }
+
+    #[test]
+    fn convert_ex_reports_out_of_range_pages() {
+        let bytes = fixture();
+        let pages = std::ffi::CString::new("9999").unwrap();
+        unsafe {
+            let result = pdfmd_convert_ex(
+                bytes.as_ptr(),
+                bytes.len(),
+                false,
+                std::ptr::null(),
+                pages.as_ptr(),
+            );
+            let (markdown, error) = parts(result);
+            assert!(markdown.is_none());
+            assert!(error.unwrap().contains("out of range"));
+            pdfmd_result_free(result);
+        }
+    }
+
+    #[test]
+    fn convert_ex_rejects_non_utf8_pages() {
+        let bytes = fixture();
+        let pages = std::ffi::CString::new(vec![0xff, 0xfe]).unwrap();
+        unsafe {
+            let result = pdfmd_convert_ex(
+                bytes.as_ptr(),
+                bytes.len(),
+                false,
+                std::ptr::null(),
+                pages.as_ptr(),
+            );
+            let (_, error) = parts(result);
+            assert_eq!(error.unwrap(), "pages is not valid UTF-8");
             pdfmd_result_free(result);
         }
     }

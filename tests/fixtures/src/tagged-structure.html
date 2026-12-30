@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tagged Structure Fixture</title>
+</head>
+<body>
+  <h1>Tagged Structure Fixture</h1>
+  <p>This tagged PDF checks heading roles, lists, and a simple table.</p>
+
+  <h2>Overview</h2>
+  <p>The converter should keep section order and recover the list items below.</p>
+  <ul>
+    <li>Collect page dictionaries from the catalog.</li>
+    <li>Decode content streams and font CMaps.</li>
+    <li>Emit Markdown headings, lists, and tables.</li>
+  </ul>
+
+  <h2>Procedure</h2>
+  <ol>
+    <li>Open the document catalog.</li>
+    <li>Walk the page tree in order.</li>
+    <li>Write the reconstructed Markdown.</li>
+  </ol>
+
+  <h3>Limits</h3>
+  <p>Nested list indentation is recorded separately from this fixture.</p>
+
+  <h2>Results</h2>
+  <table border="1">
+    <thead>
+      <tr><th>Stage</th><th>Owner</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Parse</td><td>Reader</td><td>Ready</td></tr>
+      <tr><td>Layout</td><td>Heuristics</td><td>Ready</td></tr>
+      <tr><td>Emit</td><td>Writer</td><td>Ready</td></tr>
+    </tbody>
+  </table>
+  <p>Table 1: Pipeline stages used by the fixture.</p>
+</body>
+</html>

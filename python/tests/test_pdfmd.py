@@ -36,6 +36,7 @@ class ConvertTests(unittest.TestCase):
         self.assertTrue(result.markdown.endswith("\n"))
         self.assertEqual(result.images, [])
         self.assertEqual(result.empty_pages, [])
+        self.assertGreater(result.page_count, 0)
 
     def test_empty_pages_lists_a_page_with_no_text_layer(self) -> None:
         result = pdfmd.convert(_blank_pdf())
@@ -46,6 +47,23 @@ class ConvertTests(unittest.TestCase):
         result = pdfmd.convert(_text_then_blank_pdf())
         self.assertIn("Hello", result.markdown)
         self.assertEqual(result.empty_pages, [2, 3])
+        self.assertEqual(result.page_count, 3)
+
+    def test_pages_selects_a_subset_and_keeps_original_numbers(self) -> None:
+        data = _text_then_blank_pdf()
+        text_only = pdfmd.convert(data, pages="1")
+        self.assertIn("Hello", text_only.markdown)
+        self.assertEqual(text_only.empty_pages, [])
+        self.assertEqual(text_only.page_count, 3)
+
+        blanks = pdfmd.convert(data, pages="2-")
+        self.assertEqual(blanks.markdown.strip(), "")
+        self.assertEqual(blanks.empty_pages, [2, 3])
+        self.assertEqual(blanks.page_count, 3)
+
+        with self.assertRaises(pdfmd.PdfError) as caught:
+            pdfmd.convert(data, pages="9")
+        self.assertIn("out of range", str(caught.exception))
 
     def test_accepts_bytearray_and_memoryview(self) -> None:
         expected = pdfmd.convert(self.data).markdown
@@ -141,6 +159,13 @@ class ConvertManyTests(unittest.TestCase):
             self.assertIn("\n---\n", result.markdown)
             self.assertTrue(result.images)
 
+    def test_pages_reach_every_conversion(self) -> None:
+        results = pdfmd.convert_many([self.data, FIXTURE], pages="1")
+        for result in results:
+            self.assertEqual(result.page_count, pdfmd.convert(self.data).page_count)
+            self.assertNotIn("\n---\n", result.markdown)
+            self.assertTrue(result.markdown)
+
     def test_a_bad_source_raises(self) -> None:
         with self.assertRaises(pdfmd.PdfError):
             pdfmd.convert_many([self.data, b"not a pdf at all"])
@@ -179,6 +204,25 @@ class CommandLineTests(unittest.TestCase):
     def test_page_breaks_flag(self) -> None:
         _, markdown, _ = self.run_cli(str(FIXTURE), "--page-breaks")
         self.assertIn("\n---\n", markdown)
+
+    def test_pages_flag_selects_a_subset(self) -> None:
+        code, markdown, stderr = self.run_cli(
+            "-", "--pages", "1", stdin=_text_then_blank_pdf()
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Hello", markdown)
+        self.assertNotIn("no text extracted", stderr)
+
+        code, markdown, stderr = self.run_cli(
+            "-", "--pages", "2-3", stdin=_text_then_blank_pdf()
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(markdown.strip(), "")
+        self.assertIn("pages 2-3", stderr)
+
+        code, _, stderr = self.run_cli("-", "--pages", "9", stdin=_text_then_blank_pdf())
+        self.assertEqual(code, 1)
+        self.assertIn("out of range", stderr)
 
     def test_output_and_extract_images_write_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

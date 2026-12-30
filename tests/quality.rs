@@ -417,7 +417,19 @@ struct PdfBuilder {
     extra_font_res: Vec<(String, u32)>,
     extra_xobj_res: Vec<(String, u32)>,
     struct_entries: Vec<(usize, u32, String)>, // (page_idx, mcid, role_name)
+    nested_lists: Vec<NestedListSpec>,
     next_id: u32,
+}
+
+/// One `/LI` in a nested tagged list. `children` become an inner `/L`.
+struct NestedLi {
+    mcid: u32,
+    children: Vec<NestedLi>,
+}
+
+struct NestedListSpec {
+    page_idx: usize,
+    items: Vec<NestedLi>,
 }
 
 impl PdfBuilder {
@@ -429,6 +441,7 @@ impl PdfBuilder {
             extra_font_res: Vec::new(),
             extra_xobj_res: Vec::new(),
             struct_entries: Vec::new(),
+            nested_lists: Vec::new(),
             next_id: 20,
         }
     }
@@ -447,6 +460,10 @@ impl PdfBuilder {
 
     fn add_struct_role(&mut self, page_idx: usize, mcid: u32, role: &str) {
         self.struct_entries.push((page_idx, mcid, role.to_string()));
+    }
+
+    fn add_nested_list(&mut self, page_idx: usize, items: Vec<NestedLi>) {
+        self.nested_lists.push(NestedListSpec { page_idx, items });
     }
 
     /// Add a custom font with a `/ToUnicode` CMap under resource name `res` (e.g. `F6`).
@@ -529,7 +546,7 @@ impl PdfBuilder {
             page_ids.push(page_id);
         }
 
-        let struct_root_entry = if self.struct_entries.is_empty() {
+        let struct_root_entry = if self.struct_entries.is_empty() && self.nested_lists.is_empty() {
             String::new()
         } else {
             let root_id = self.alloc_id();
@@ -540,6 +557,11 @@ impl PdfBuilder {
                 let elem = format!("<</Type/StructElem/S/{role}/Pg {pg_id} 0 R/K {mcid}>>");
                 objs.push((elem_id, elem.into_bytes()));
                 let _ = write!(elem_refs, "{elem_id} 0 R ");
+            }
+            for spec in std::mem::take(&mut self.nested_lists) {
+                let pg_id = page_ids[spec.page_idx];
+                let list_id = emit_nested_list(&mut objs, &mut self.next_id, pg_id, &spec.items);
+                let _ = write!(elem_refs, "{list_id} 0 R ");
             }
             let root = format!("<</Type/StructTreeRoot/K[{elem_refs}]>>");
             objs.push((root_id, root.into_bytes()));
@@ -588,6 +610,36 @@ impl PdfBuilder {
         out.extend_from_slice(xref.as_bytes());
         out
     }
+}
+
+fn emit_nested_list(
+    objs: &mut Vec<(u32, Vec<u8>)>,
+    next_id: &mut u32,
+    pg_id: u32,
+    items: &[NestedLi],
+) -> u32 {
+    let mut kids = String::new();
+    for item in items {
+        let li_id = *next_id;
+        *next_id += 1;
+        if item.children.is_empty() {
+            let elem = format!("<</Type/StructElem/S/LI/Pg {pg_id} 0 R/K {}>>", item.mcid);
+            objs.push((li_id, elem.into_bytes()));
+        } else {
+            let child_list = emit_nested_list(objs, next_id, pg_id, &item.children);
+            let elem = format!(
+                "<</Type/StructElem/S/LI/Pg {pg_id} 0 R/K[{} {child_list} 0 R]>>",
+                item.mcid
+            );
+            objs.push((li_id, elem.into_bytes()));
+        }
+        let _ = write!(kids, "{li_id} 0 R ");
+    }
+    let list_id = *next_id;
+    *next_id += 1;
+    let list = format!("<</Type/StructElem/S/L/Pg {pg_id} 0 R/K[{kids}]>>");
+    objs.push((list_id, list.into_bytes()));
+    list_id
 }
 
 fn single_page(build: impl FnOnce(&mut PageStream)) -> Vec<u8> {
@@ -2001,6 +2053,7 @@ fn running_headers_and_footers_stripped_across_multipage_doc() {
         &ConvertOptions {
             include_page_breaks: true,
             image_dir: None,
+            pages: None,
         },
     )
     .expect("convert");
@@ -2118,6 +2171,247 @@ fn wrapped_ordered_list_preserves_all_items() {
         "Interpret content streams and collect positioned glyph spans."
     );
     assert_eq!(items[2], "Emit clean Markdown.");
+}
+
+#[test]
+fn nested_bullet_list_two_levels() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Outline");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "\u{2022} Parent one");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "\u{2022} Nested A");
+        p.text(Font::Regular, 10.0, 96.0, 672.0, "\u{2022} Nested B");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "\u{2022} Parent two");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains("- Parent one\n  - Nested A\n  - Nested B\n- Parent two"),
+        "{md}"
+    );
+}
+
+#[test]
+fn hung_nested_bullet_markers_are_lists_not_tables() {
+    // LibreOffice-style hanging indent: parent marker is its own span, nested
+    // markers sit in the parent text column.
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Outline");
+        let rows = [
+            (72.0, 96.0, "\u{2022}", "Parent one", 700.0),
+            (96.0, 120.0, "\u{2022}", "Nested A", 686.0),
+            (96.0, 120.0, "\u{2022}", "Nested B", 672.0),
+            (72.0, 96.0, "\u{2022}", "Parent two", 658.0),
+        ];
+        for (mx, tx, marker, text, y) in rows {
+            p.text(Font::Regular, 10.0, mx, y, marker);
+            p.text(Font::Regular, 10.0, tx, y, text);
+        }
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_tables(&md).is_empty(),
+        "hung nested bullets became a table:\n{md}"
+    );
+    assert!(
+        md.contains("- Parent one\n  - Nested A\n  - Nested B\n- Parent two"),
+        "{md}"
+    );
+}
+
+#[test]
+fn hung_three_level_and_mixed_lists_are_not_tables() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Procedure");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "\u{2022}");
+        p.text(Font::Regular, 10.0, 96.0, 700.0, "Level one");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "-");
+        p.text(Font::Regular, 10.0, 120.0, 686.0, "Level two");
+        p.text(Font::Regular, 10.0, 120.0, 672.0, "*");
+        p.text(Font::Regular, 10.0, 144.0, 672.0, "Level three");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "1.");
+        p.text(Font::Regular, 10.0, 96.0, 658.0, "Ordered parent");
+        p.text(Font::Regular, 10.0, 96.0, 644.0, "\u{2022}");
+        p.text(Font::Regular, 10.0, 120.0, 644.0, "Bullet child");
+        p.text(Font::Regular, 10.0, 72.0, 630.0, "2.");
+        p.text(Font::Regular, 10.0, 96.0, 630.0, "Ordered sibling");
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_tables(&md).is_empty(),
+        "hung mixed nested lists became a table:\n{md}"
+    );
+    assert!(md.contains("- Level one"), "{md}");
+    assert!(md.contains("  - Level two"), "{md}");
+    assert!(md.contains("    - Level three"), "{md}");
+    assert!(md.contains("1. Ordered parent"), "{md}");
+    assert!(
+        md.contains("   - Bullet child") || md.contains("  - Bullet child"),
+        "{md}"
+    );
+    assert!(md.contains("2. Ordered sibling"), "{md}");
+}
+
+#[test]
+fn genuine_two_column_borderless_table_stays_a_table() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 10.0, 72.0, 700.0, "Model");
+        p.text(Font::Bold, 10.0, 180.0, 700.0, "Score");
+        p.text(Font::Regular, 10.0, 72.0, 686.0, "Base");
+        p.text(Font::Regular, 10.0, 180.0, 686.0, "27.3");
+        p.text(Font::Regular, 10.0, 72.0, 672.0, "Big");
+        p.text(Font::Regular, 10.0, 180.0, 672.0, "28.4");
+    });
+    let md = convert(&pdf);
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Model", "Score"]);
+    assert_eq!(
+        tables[0].rows,
+        vec![vec!["Base", "27.3"], vec!["Big", "28.4"]]
+    );
+}
+
+#[test]
+fn nested_list_three_levels_mixed_markers() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Procedure");
+        p.text(Font::Regular, 10.0, 72.0, 700.0, "1. Ordered parent");
+        p.text(Font::Regular, 10.0, 96.0, 686.0, "\u{2022} Bullet child");
+        p.text(Font::Regular, 10.0, 120.0, 672.0, "1. Ordered grandchild");
+        p.text(Font::Regular, 10.0, 72.0, 658.0, "2. Ordered sibling");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains(
+            "1. Ordered parent\n   - Bullet child\n     1. Ordered grandchild\n2. Ordered sibling"
+        ),
+        "{md}"
+    );
+}
+
+#[test]
+fn wrapped_nested_list_items_stay_with_their_starter() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Notes");
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            700.0,
+            "\u{2022} Parent item wraps onto",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            84.0,
+            686.0,
+            "a continuation line of the parent.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            96.0,
+            672.0,
+            "\u{2022} Nested item also wraps",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            658.0,
+            "onto its own continuation.",
+        );
+        p.text(Font::Regular, 10.0, 72.0, 644.0, "\u{2022} Parent close");
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains("- Parent item wraps onto a continuation line of the parent."),
+        "{md}"
+    );
+    assert!(
+        md.contains("  - Nested item also wraps onto its own continuation."),
+        "{md}"
+    );
+    assert!(md.contains("- Parent close"), "{md}");
+}
+
+#[test]
+fn indented_paragraph_is_not_reconstructed_as_a_list() {
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 740.0, "Discussion");
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            700.0,
+            "This paragraph starts at the left margin.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            686.0,
+            "This indented line is still prose, not a list item.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            108.0,
+            672.0,
+            "And it wraps once more at the same indent.",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            644.0,
+            "A closing sentence returns to the margin.",
+        );
+    });
+    let md = convert(&pdf);
+    assert!(
+        parse_list_items(&md).is_empty(),
+        "indented paragraph became a list:\n{md}"
+    );
+    assert!(
+        md.contains("This indented line is still prose, not a list item."),
+        "{md}"
+    );
+}
+
+#[test]
+fn tagged_nested_list_roles_override_flat_x() {
+    let mut doc = PdfBuilder::new();
+    let mut page = PageStream::new();
+    page.text(Font::Bold, 16.0, 72.0, 740.0, "Tagged");
+    page.tagged_text(
+        "LI",
+        0,
+        Font::Regular,
+        10.0,
+        (72.0, 700.0),
+        "\u{2022} Tagged parent",
+    );
+    page.tagged_text(
+        "LI",
+        1,
+        Font::Regular,
+        10.0,
+        (72.0, 686.0),
+        "\u{2022} Tagged child",
+    );
+    let p0 = doc.add_page(page);
+    doc.add_nested_list(
+        p0,
+        vec![NestedLi {
+            mcid: 0,
+            children: vec![NestedLi {
+                mcid: 1,
+                children: Vec::new(),
+            }],
+        }],
+    );
+    let md = convert(&doc.finish());
+    assert!(md.contains("- Tagged parent\n  - Tagged child"), "{md}");
 }
 
 #[test]
@@ -2557,4 +2851,261 @@ fn sample_pdf_rejoins_wrapped_hyphens_compounds_and_urls() {
             "wrapped join still produced `{broken}`"
         );
     }
+}
+
+// ============================================================================
+// 8. SMALL REDISTRIBUTABLE FIXTURES BEYOND `sample.pdf`
+// ============================================================================
+
+fn convert_fixture(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    convert(&bytes)
+}
+
+#[test]
+fn tagged_structure_recovers_heading_order_lists_and_table() {
+    let md = convert_fixture("tagged-structure.pdf");
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![
+            (1, "Tagged Structure Fixture".to_string()),
+            (2, "Overview".to_string()),
+            (2, "Procedure".to_string()),
+            (3, "Limits".to_string()),
+            (2, "Results".to_string()),
+        ],
+        "{md}"
+    );
+    assert_order(
+        &md,
+        &[
+            "# Tagged Structure Fixture",
+            "## Overview",
+            "- Collect page dictionaries from the catalog.",
+            "- Decode content streams and font CMaps.",
+            "- Emit Markdown headings, lists, and tables.",
+            "## Procedure",
+            "1. Open the document catalog.",
+            "2. Walk the page tree in order.",
+            "3. Write the reconstructed Markdown.",
+            "### Limits",
+            "## Results",
+            "| Stage | Owner | Status |",
+        ],
+    );
+    let items = parse_list_items(&md);
+    assert_eq!(items.len(), 6, "items={items:?}\n{md}");
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Stage", "Owner", "Status"]);
+    assert_eq!(tables[0].rows.len(), 3, "{:?}", tables[0]);
+    assert_eq!(tables[0].rows[0], vec!["Parse", "Reader", "Ready"]);
+    assert_eq!(tables[0].rows[2], vec!["Emit", "Writer", "Ready"]);
+}
+
+#[test]
+#[ignore = "LibreOffice table caption after tagged-structure.pdf is dropped"]
+fn tagged_structure_keeps_table_caption() {
+    let md = convert_fixture("tagged-structure.pdf");
+    assert!(
+        md.contains("Table 1: Pipeline stages used by the fixture."),
+        "{md}"
+    );
+}
+
+#[test]
+fn cjk_tounicode_extracts_chinese_and_latin() {
+    let md = convert_fixture("cjk-tounicode.pdf");
+    assert!(md.contains("多语言字体样例"), "{md}");
+    assert!(md.contains("你好世界"), "{md}");
+    assert!(
+        md.contains("本文使用 Type 0 字体与 ToUnicode 映射，确保中文可以还原为 Unicode。"),
+        "{md}"
+    );
+    assert!(
+        md.contains("English sentence after the Chinese list: the quick brown fox."),
+        "{md}"
+    );
+    // Current output promotes the CJK title to H2 and merges the Latin
+    // subtitle into the following paragraph.
+    let headings = parse_headings(&md);
+    assert_eq!(
+        headings,
+        vec![(2, "多语言字体样例".to_string())],
+        "{headings:?}\n{md}"
+    );
+    assert!(
+        md.contains("CJK ToUnicode Fixture 本文使用 Type 0"),
+        "subtitle currently joins the body paragraph:\n{md}"
+    );
+    let items = parse_list_items(&md);
+    assert_eq!(
+        items,
+        vec![
+            "提取汉字：你好世界".to_string(),
+            "保留混排：PDF 与 Markdown".to_string(),
+            "识别标点：句号、逗号。".to_string(),
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+#[ignore = "CJK fixture title stays H2 and the Latin subtitle merges into the body"]
+fn cjk_tounicode_promotes_title_and_separates_subtitle() {
+    let md = convert_fixture("cjk-tounicode.pdf");
+    let headings = parse_headings(&md);
+    assert!(
+        headings
+            .iter()
+            .any(|(lvl, t)| *lvl == 1 && t.contains("多语言字体样例")),
+        "{headings:?}\n{md}"
+    );
+    assert!(
+        headings.iter().any(|(_, t)| t.contains("要点")),
+        "section label 要点 should be a heading: {headings:?}\n{md}"
+    );
+    assert!(
+        md.contains("CJK ToUnicode Fixture\n"),
+        "subtitle should stay on its own line:\n{md}"
+    );
+}
+
+#[test]
+fn nested_lists_keep_item_text_in_current_layout() {
+    let md = convert_fixture("nested-lists.pdf");
+    assert!(md.starts_with("# Nested Lists Fixture\n"), "{md}");
+    for needle in [
+        "Parse the file header",
+        "Check the PDF magic bytes",
+        "Locate the startxref offset",
+        "Fall back to a full-file object scan",
+        "Walk the page tree",
+        "Load fonts once per document",
+        "Interpret each content stream",
+        "Write Markdown",
+        "Collect spans",
+        "Measure glyph widths",
+        "Group spans into lines",
+        "Reconstruct layout",
+        "Closing sentence after the nested lists.",
+    ] {
+        assert!(md.contains(needle), "missing `{needle}`:\n{md}");
+    }
+    assert!(
+        parse_tables(&md).is_empty(),
+        "nested bullets should not become a table:\n{md}"
+    );
+    assert!(
+        md.contains(
+            "- Parse the file header\n  - Check the PDF magic bytes\n  - Locate the startxref offset\n    - Fall back to a full-file object scan\n- Walk the page tree\n  - Load fonts once per document\n  - Interpret each content stream\n- Write Markdown"
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains(
+            "1. Collect spans\n   1. Measure glyph widths\n   2. Group spans into lines\n2. Reconstruct layout"
+        ),
+        "{md}"
+    );
+    let items = parse_list_items(&md);
+    assert_eq!(items.len(), 12, "items={items:?}\n{md}");
+}
+
+#[test]
+fn nested_lists_reconstruct_indented_markdown_lists() {
+    let md = convert_fixture("nested-lists.pdf");
+    assert!(
+        parse_tables(&md).is_empty(),
+        "nested bullets should not become a table:\n{md}"
+    );
+    assert_order(
+        &md,
+        &[
+            "- Parse the file header",
+            "  - Check the PDF magic bytes",
+            "  - Locate the startxref offset",
+            "    - Fall back to a full-file object scan",
+            "- Walk the page tree",
+            "- Write Markdown",
+            "1. Collect spans",
+            "   1. Measure glyph widths",
+            "   2. Group spans into lines",
+            "2. Reconstruct layout",
+        ],
+    );
+    let items = parse_list_items(&md);
+    assert!(
+        items.len() >= 12,
+        "expected nested bullet and numbered items, got {items:?}\n{md}"
+    );
+}
+
+#[test]
+fn table_footnotes_recover_table_markers_and_note_text() {
+    let md = convert_fixture("table-footnotes.pdf");
+    // pdfLaTeX section title currently lands as H3 via the title-case heuristic.
+    assert_eq!(
+        parse_headings(&md),
+        vec![(3, "Table and Footnotes Fixture".to_string())],
+        "{md}"
+    );
+    assert!(
+        md.contains("Body text cites a measurement.<sup>1</sup>"),
+        "{md}"
+    );
+    assert!(
+        md.contains("A second sentence carries another note.<sup>2</sup>"),
+        "{md}"
+    );
+    let tables = parse_tables(&md);
+    assert_eq!(tables.len(), 1, "{md}");
+    assert_eq!(tables[0].headers, vec!["Metric", "Count", "Share"]);
+    assert_eq!(tables[0].rows.len(), 3, "{:?}", tables[0]);
+    assert_eq!(tables[0].rows[0], vec!["Inflate", "12", "21%"]);
+    assert_eq!(tables[0].rows[1], vec!["Extract", "28", "48%"]);
+    assert_eq!(tables[0].rows[2], vec!["Format", "18", "31%"]);
+    assert!(
+        md.contains("The first footnote explains the measurement source."),
+        "{md}"
+    );
+    assert!(
+        md.contains("The second footnote records the rounding rule."),
+        "{md}"
+    );
+    // Caption and closing paragraph currently share one line; footnote
+    // bodies currently run together as `1The first... 2The second...`.
+    assert!(
+        md.contains(
+            "Table 1: Stage timings for the fixture document. Closing paragraph after the table and footnotes."
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("1The first footnote explains the measurement source. 2The second footnote records the rounding rule."),
+        "{md}"
+    );
+}
+
+#[test]
+#[ignore = "footnote bodies lose the marker space and the table caption joins the next paragraph"]
+fn table_footnotes_separate_caption_and_note_bodies() {
+    let md = convert_fixture("table-footnotes.pdf");
+    assert!(
+        md.contains("Table 1: Stage timings for the fixture document.\n"),
+        "caption should stay its own paragraph:\n{md}"
+    );
+    assert!(
+        md.contains("Closing paragraph after the table and footnotes."),
+        "{md}"
+    );
+    assert!(
+        md.contains("1 The first footnote explains the measurement source.")
+            || md.contains("[^1]: The first footnote explains the measurement source."),
+        "footnote body should keep a separator after the marker:\n{md}"
+    );
 }

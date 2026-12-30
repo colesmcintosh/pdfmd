@@ -146,6 +146,10 @@ struct PageBuilder {
     path_y: f32,
     mcid: Option<u32>,
     mcid_stack: Vec<Option<u32>>,
+    /// Innermost `/ActualText` replacements currently covering painted glyphs.
+    actual_text_stack: Vec<Option<String>>,
+    actual_text_depth: usize,
+    actual_origin: Option<(f32, f32, f32)>,
     scratch: String,
     keep_text: bool,
     last_ws: bool,
@@ -176,6 +180,9 @@ impl PageBuilder {
             path_y: 0.0,
             mcid: None,
             mcid_stack: Vec::new(),
+            actual_text_stack: Vec::new(),
+            actual_text_depth: 0,
+            actual_origin: None,
             scratch: String::new(),
             keep_text,
             last_ws: true,
@@ -354,9 +361,21 @@ fn extract_content_into<'fonts>(
                     if let Some(id) = parser.pending_mcid.take() {
                         page.mcid = Some(id);
                     }
+                    let actual = parser.pending_actual_text.take();
+                    if actual.is_some() {
+                        page.actual_text_depth = page.actual_text_depth.saturating_add(1);
+                    }
+                    page.actual_text_stack.push(actual);
                 } else if op == b"BMC" {
                     page.mcid_stack.push(page.mcid);
+                    page.actual_text_stack.push(None);
                 } else if op == b"EMC" {
+                    if let Some(Some(text)) = page.actual_text_stack.pop() {
+                        page.actual_text_depth = page.actual_text_depth.saturating_sub(1);
+                        if page.actual_text_depth == 0 {
+                            emit_actual_text(state, page, &text);
+                        }
+                    }
                     page.mcid = page.mcid_stack.pop().flatten();
                 }
                 let charge_output = form_execution.is_nested();
@@ -731,6 +750,9 @@ fn emit_image_marker(
     form_execution: &FormExecution,
     page: &mut PageBuilder,
 ) -> bool {
+    if page.actual_text_depth > 0 {
+        return true;
+    }
     let marker_len = IMAGE_MARK.len_utf8() * 2 + filename.len() + 2;
     if page.keep_text {
         let out = &mut page.out;
@@ -851,6 +873,16 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
         .filter(|_| measured.is_some())
         .map(|m| m.e);
 
+    if page.actual_text_depth > 0 {
+        if page.actual_origin.is_none() {
+            if let Some(m) = pen {
+                let (x, y) = page.apply(m.e, m.f);
+                page.actual_origin = Some((x, y, state.font_size.abs().max(0.1)));
+            }
+        }
+        return;
+    }
+
     page.scratch.clear();
     font.decode_into(bytes, &mut page.scratch);
     if page.scratch.is_empty() {
@@ -960,6 +992,71 @@ fn run_stays_in_link(rects: &[(f32, f32, f32, f32)], id: Option<usize>, x: f32, 
     };
     let (_, _, x1, _) = rects[i];
     x + w <= x1 + 2.0
+}
+
+fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &str) {
+    if text.is_empty() {
+        page.actual_origin = None;
+        return;
+    }
+    page.scratch.clear();
+    page.scratch.push_str(text);
+
+    let added_space = if page.keep_text {
+        state.pending_space && !ends_with_ascii_whitespace(&page.out) && !page.out.is_empty()
+    } else {
+        state.pending_space && !page.last_ws && page.emitted > 0
+    };
+    state.pending_space = false;
+    state.pending_form_word_boundary = false;
+
+    if page.keep_text {
+        if added_space {
+            page.out.push(' ');
+        }
+        page.out.push_str(text);
+    }
+    page.emitted += text.len() + usize::from(added_space);
+    page.last_ws = ends_with_ascii_whitespace(text);
+    page.last_alnum = text
+        .chars()
+        .next_back()
+        .map(|ch| ch.is_alphanumeric())
+        .unwrap_or(false);
+
+    let (x, y, font_size) = page.actual_origin.take().unwrap_or_else(|| {
+        let raw_x = state
+            .text_matrix
+            .map(|m| m.e)
+            .or(state.last_x)
+            .unwrap_or(0.0);
+        let raw_y = state
+            .text_matrix
+            .map(|m| m.f)
+            .or(state.last_y)
+            .unwrap_or(0.0);
+        let (x, y) = page.apply(raw_x, raw_y);
+        (x, y, state.font_size.abs().max(0.1))
+    });
+    let extra_w = text.len() as f32 * font_size * 0.5;
+    if merge_span(page, x, y, font_size, extra_w, added_space, state) {
+        return;
+    }
+    page.layout.spans.push(Span {
+        text: text.to_string(),
+        x,
+        y,
+        width: extra_w,
+        height: font_size,
+        font_size,
+        bold: state.bold,
+        italic: state.italic,
+        mono: state.mono,
+        kind: SpanKind::Text,
+        mcid: page.mcid,
+        space_before: added_space,
+        uri: None,
+    });
 }
 
 fn merge_span(
@@ -1940,5 +2037,74 @@ ET
         );
         assert_eq!(layout.spans.len(), 1, "{:?}", layout.spans);
         assert_eq!(layout.spans[0].text, "1020");
+    }
+
+    fn layout_of(content: &[u8]) -> PageLayout {
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let images = HashMap::new();
+        extract_page_layout(
+            content,
+            &fonts,
+            &HashMap::new(),
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
+            },
+            true,
+        )
+    }
+
+    #[test]
+    fn actual_text_replaces_covered_glyphs() {
+        let layout =
+            layout_of(b"BT /F1 12 Tf /Span << /ActualText (fi) >> BDC (f) Tj (i) Tj EMC ET");
+        assert_eq!(layout.text, "fi");
+        assert_eq!(layout.spans[0].text, "fi");
+    }
+
+    #[test]
+    fn actual_text_utf16be_and_pdfdoc_strings() {
+        let utf16 =
+            layout_of(b"BT /F1 12 Tf /Span << /ActualText <FEFF03B103C0> >> BDC (xx) Tj EMC ET");
+        assert_eq!(utf16.text, "\u{03B1}\u{03C0}");
+        let pdfdoc = layout_of(b"BT /F1 12 Tf /Span << /ActualText <80> >> BDC (x) Tj EMC ET");
+        assert_eq!(pdfdoc.text, "\u{2022}");
+    }
+
+    #[test]
+    fn nested_actual_text_outer_replacement_wins() {
+        let layout = layout_of(
+            b"BT /F1 12 Tf /Span << /ActualText (OUTER) >> BDC \
+              /Span << /ActualText (INNER) >> BDC (xx) Tj EMC (yy) Tj EMC ET",
+        );
+        assert_eq!(layout.text, "OUTER");
+    }
+
+    #[test]
+    fn nested_actual_text_inner_replacement_keeps_outer_glyphs() {
+        let layout = layout_of(
+            b"BT /F1 12 Tf /Span BMC (A) Tj \
+              /Span << /ActualText (fi) >> BDC (xx) Tj EMC (B) Tj EMC ET",
+        );
+        assert_eq!(layout.text, "AfiB");
+    }
+
+    #[test]
+    fn empty_actual_text_suppresses_glyphs_and_emits_nothing() {
+        let layout =
+            layout_of(b"BT /F1 12 Tf /Span << /ActualText () >> BDC (secret) Tj EMC (ok) Tj ET");
+        assert_eq!(layout.text, "ok");
+    }
+
+    #[test]
+    fn actual_text_without_glyphs_still_emits_replacement() {
+        let layout =
+            layout_of(b"BT /F1 12 Tf 1 0 0 1 10 20 Tm /Span << /ActualText (Hi) >> BDC EMC ET");
+        assert_eq!(layout.text, "Hi");
     }
 }
