@@ -123,6 +123,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
 - **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
 - **Text & margins:** preserves bullet/ordered lists (including wrapped multi-line items), bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, repeating header/footer stripping, and rotated margin stamps.
+- **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
 
 ## Performance
 

@@ -14,6 +14,10 @@ covering changes since `v0.4.1`.
 
 - **Breaking change for Python users.** The bindings now require Python 3.11 or later. The Rust CLI is unchanged.
 
+### Fixed
+
+- Extracted PDF text is escaped when it would otherwise become Markdown or HTML: literal `*`, `_`, links, `<tag>`, autolinks, `&amp;`, `+` / `>` line starts, thematic breaks, and table-cell markup. Citations like `[1]`, spaced `*`, and `<sup>` / `<sub>` are unchanged.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added
