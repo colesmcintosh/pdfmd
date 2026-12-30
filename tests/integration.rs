@@ -53,6 +53,128 @@ fn converts_the_bundled_reference_pdf() {
     assert!(out.page_count > 0);
 }
 
+fn fixture_markdown(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    pdfmd::convert_pdf_to_markdown(&bytes, &pdfmd::ConvertOptions::default())
+        .unwrap_or_else(|e| panic!("convert {name}: {e}"))
+        .markdown
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Locks fixture Markdown so tokenizer and layout optimizations stay
+/// behavior-preserving.
+#[test]
+fn fixture_markdown_output_is_stable() {
+    assert_eq!(
+        fixture_markdown("tagged-structure.pdf"),
+        "\
+# Tagged Structure Fixture
+
+This tagged PDF checks heading roles, lists, and a simple table.
+
+## Overview
+
+The converter should keep section order and recover the list items below.
+
+- Collect page dictionaries from the catalog.
+- Decode content streams and font CMaps.
+- Emit Markdown headings, lists, and tables.
+
+## Procedure
+
+1. Open the document catalog.
+2. Walk the page tree in order.
+3. Write the reconstructed Markdown.
+
+### Limits
+
+Nested list indentation is recorded separately from this fixture.
+
+## Results
+
+| Stage | Owner | Status |
+| --- | --- | --- |
+| Parse | Reader | Ready |
+| Layout | Heuristics | Ready |
+| Emit | Writer | Ready |
+"
+    );
+    assert_eq!(
+        fixture_markdown("cjk-tounicode.pdf"),
+        "\
+## 多语言字体样例
+
+CJK ToUnicode Fixture 本文使用 Type 0 字体与 ToUnicode 映射，确保中文可以还原为 Unicode。
+
+**要点**
+
+- 提取汉字：你好世界
+
+- 保留混排：PDF 与 Markdown
+
+- 识别标点：句号、逗号。
+
+English sentence after the Chinese list: the quick brown fox.
+"
+    );
+    assert_eq!(
+        fixture_markdown("nested-lists.pdf"),
+        "\
+# Nested Lists Fixture
+
+A short note before the lists so the first heading is not the only block.
+
+- Parse the file header
+  - Check the PDF magic bytes
+  - Locate the startxref offset
+    - Fall back to a full-file object scan
+- Walk the page tree
+  - Load fonts once per document
+  - Interpret each content stream
+- Write Markdown
+
+1. Collect spans
+   1. Measure glyph widths
+   2. Group spans into lines
+2. Reconstruct layout
+
+Closing sentence after the nested lists.
+"
+    );
+    assert_eq!(
+        fixture_markdown("table-footnotes.pdf"),
+        "\
+### Table and Footnotes Fixture
+
+Body text cites a measurement.<sup>1</sup> A second sentence carries another note.<sup>2</sup>
+
+| Metric | Count | Share |
+| --- | --- | --- |
+| Inflate | 12 | 21% |
+| Extract | 28 | 48% |
+| Format | 18 | 31% |
+
+Table 1: Stage timings for the fixture document. Closing paragraph after the table and footnotes.
+
+1The first footnote explains the measurement source. 2The second footnote records the rounding rule.
+"
+    );
+    let sample = fixture_markdown("sample.pdf");
+    assert_eq!(sample.len(), 64264);
+    assert_eq!(fnv1a64(sample.as_bytes()), 0x83fc746b9b427f8);
+}
+
 #[test]
 fn converts_a_page_selection_and_keeps_original_empty_pages() {
     let bytes = text_then_blank_pdf();
