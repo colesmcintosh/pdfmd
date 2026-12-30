@@ -1587,6 +1587,123 @@ fn mixed_bands_title_two_col_full_table_two_col() {
 }
 
 #[test]
+fn wrapped_figure_caption_stays_one_paragraph_above_two_columns() {
+    // Full-width caption whose last wrap is a short left-column line, then
+    // two-column body. The tail must not become its own paragraph.
+    let pdf = single_page(|p| {
+        p.text(Font::Bold, 16.0, 72.0, 750.0, "Caption Wrap Report");
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            720.0,
+            "Figure 1: Overview of the pipeline. Embeddings of the sampled traces are clustered",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            708.0,
+            "within each unique answer returned from the model. A representative trace is chosen",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            696.0,
+            "from each cluster, and a weighted majority vote is performed to",
+        );
+        p.text(Font::Regular, 10.0, 72.0, 684.0, "choose the final answer.");
+        // Keep each column comfortably left of the gutter near x=320.
+        for i in 0..8 {
+            let y = 650.0 - i as f32 * 14.0;
+            p.text(
+                Font::Regular,
+                10.0,
+                72.0,
+                y,
+                &format!("Left body line {i} stays short."),
+            );
+            p.text(
+                Font::Regular,
+                10.0,
+                330.0,
+                y,
+                &format!("Right body line {i} stays short."),
+            );
+        }
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            520.0,
+            "Table 1: Call budget reductions spanning the full page width of this caption line",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            508.0,
+            "averaged across ten runs with the min-centroid cluster candidate selection rule",
+        );
+        p.text(
+            Font::Regular,
+            10.0,
+            72.0,
+            496.0,
+            "and the wrapped table caption tail.",
+        );
+        for i in 0..6 {
+            let y = 468.0 - i as f32 * 14.0;
+            p.text(
+                Font::Regular,
+                10.0,
+                72.0,
+                y,
+                &format!("Lower left line {i} stays short."),
+            );
+            p.text(
+                Font::Regular,
+                10.0,
+                330.0,
+                y,
+                &format!("Lower right line {i} stays short."),
+            );
+        }
+    });
+    let md = convert(&pdf);
+    assert!(
+        md.contains(
+            "Figure 1: Overview of the pipeline. Embeddings of the sampled traces are clustered within each unique answer returned from the model. A representative trace is chosen from each cluster, and a weighted majority vote is performed to choose the final answer."
+        ),
+        "figure caption split:\n{md}"
+    );
+    assert!(
+        md.contains(
+            "Table 1: Call budget reductions spanning the full page width of this caption line averaged across ten runs with the min-centroid cluster candidate selection rule and the wrapped table caption tail."
+        ),
+        "table caption split:\n{md}"
+    );
+    assert_order(
+        &md,
+        &[
+            "Figure 1: Overview of the pipeline.",
+            "choose the final answer.",
+            "Left body line 0 stays short.",
+            "Left body line 7 stays short.",
+            "Right body line 0 stays short.",
+            "Right body line 7 stays short.",
+            "Table 1: Call budget reductions",
+            "wrapped table caption tail.",
+            "Lower left line 0 stays short.",
+            "Lower left line 5 stays short.",
+            "Lower right line 0 stays short.",
+            "Lower right line 5 stays short.",
+        ],
+    );
+}
+
+#[test]
 fn two_column_side_by_side_tables_stay_separate() {
     // Mirrors BERT p.7: two independent single-column tables sitting across
     // the gutter on a two-column page must NOT merge horizontally.
@@ -2257,6 +2374,23 @@ fn sample_pdf_extracts_all_five_tables_accurately() {
     assert_eq!(t5.rows[1][2], "83.5 / 83.5");
     assert_eq!(t5.rows[25][1], "VecCISC + HAC");
     assert_eq!(t5.rows[25][6], "61.7 / 61.7");
+}
+
+#[test]
+fn sample_pdf_keeps_wrapped_figure_captions_contiguous() {
+    let md = convert_sample_pdf();
+    assert!(
+        md.contains("weighted majority vote is performed to choose the final answer."),
+        "Figure 1 caption split across paragraphs:\n{md}"
+    );
+    assert!(
+        md.contains("while still preserving relative performance."),
+        "Figure 2 caption split across paragraphs:\n{md}"
+    );
+    assert!(
+        !md.contains("performed to\n\nchoose the final answer."),
+        "Figure 1 caption tail became its own paragraph:\n{md}"
+    );
 }
 
 #[test]

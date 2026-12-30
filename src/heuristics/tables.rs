@@ -1,6 +1,7 @@
 //! Ruled (path rects) and borderless (aligned x-columns) GFM tables.
 
 use super::escape::escape_cell;
+use super::lines::is_caption_line;
 use super::{plain_line, text_size, VLine};
 use crate::extract::layout::{PathRect, Span, SpanKind};
 
@@ -616,21 +617,6 @@ fn rows_horizontally_overlap(a: &[Cell], b: &[Cell]) -> bool {
         .any(|ca| b.iter().any(|cb| overlaps((ca.x0, ca.x1), (cb.x0, cb.x1))))
 }
 
-fn is_caption_line(line: &str) -> bool {
-    let trimmed = line.trim();
-    let rest = trimmed
-        .strip_prefix("Table ")
-        .or_else(|| trimmed.strip_prefix("TABLE "))
-        .or_else(|| trimmed.strip_prefix("Figure "))
-        .or_else(|| trimmed.strip_prefix("FIGURE "))
-        .or_else(|| trimmed.strip_prefix("Fig. "));
-    let Some(rest) = rest else {
-        return false;
-    };
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    digits > 0 && matches!(rest.as_bytes().get(digits), Some(b':' | b'.'))
-}
-
 fn line_size(line: &VLine<'_>) -> f32 {
     text_size(line).max(1.0)
 }
@@ -1111,10 +1097,6 @@ mod tests {
 
     #[test]
     fn table_filters_catch_captions_bullets_and_split_prose() {
-        assert!(is_caption_line("Table 7: NER results"));
-        assert!(is_caption_line("Fig. 2. Pipeline"));
-        assert!(!is_caption_line("Table manners"));
-
         assert!(looks_like_bullet_list(&[
             vec!["o".into(), "Item one".into()],
             vec!["o".into(), "Item two".into()],

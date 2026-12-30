@@ -10,6 +10,12 @@ pub fn glyph_to_string(name: &str) -> Option<String> {
     if let Some(s) = lookup(name) {
         return Some(s.to_string());
     }
+    if let Some(s) = lookup_extra(name) {
+        return Some(s.to_string());
+    }
+    if let Some(s) = zapf_dingbat(name) {
+        return Some(s);
+    }
 
     // Adobe Glyph List rules: drop a `.suffix` (`a.sc`, `one.oldstyle`)
     // and read `_` as a ligature of components (`f_f_i`).
@@ -391,6 +397,287 @@ fn lookup(name: &str) -> Option<&'static str> {
     })
 }
 
+fn lookup_extra(name: &str) -> Option<&'static str> {
+    EXTRA_GLYPHS
+        .binary_search_by(|(n, _)| (*n).cmp(name))
+        .ok()
+        .map(|i| EXTRA_GLYPHS[i].1)
+}
+
+fn zapf_dingbat(name: &str) -> Option<String> {
+    let rest = name.strip_prefix('a')?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: usize = rest.parse().ok()?;
+    let ch = *ZAPF_DINGBAT.get(n)?;
+    if ch == '\0' {
+        None
+    } else {
+        Some(ch.to_string())
+    }
+}
+
+/// MacExpert and Symbol glyph names that the Latin/Greek table does not cover.
+/// Small-caps and old-style figures map to the corresponding base letters
+/// and digits so extracted Markdown stays searchable.
+const EXTRA_GLYPHS: &[(&str, &str)] = &[
+    ("AEsmall", "\u{00C6}"),
+    ("Aacutesmall", "\u{00C1}"),
+    ("Acircumflexsmall", "\u{00C2}"),
+    ("Acutesmall", "\u{00B4}"),
+    ("Adieresissmall", "\u{00C4}"),
+    ("Agravesmall", "\u{00C0}"),
+    ("Aringsmall", "\u{00C5}"),
+    ("Asmall", "A"),
+    ("Atildesmall", "\u{00C3}"),
+    ("Brevesmall", "\u{02D8}"),
+    ("Bsmall", "B"),
+    ("Caronsmall", "\u{02C7}"),
+    ("Ccedillasmall", "\u{00C7}"),
+    ("Cedillasmall", "\u{00B8}"),
+    ("Circumflexsmall", "\u{02C6}"),
+    ("Csmall", "C"),
+    ("Dieresissmall", "\u{00A8}"),
+    ("Dotaccentsmall", "\u{02D9}"),
+    ("Dsmall", "D"),
+    ("Eacutesmall", "\u{00C9}"),
+    ("Ecircumflexsmall", "\u{00CA}"),
+    ("Edieresissmall", "\u{00CB}"),
+    ("Egravesmall", "\u{00C8}"),
+    ("Esmall", "E"),
+    ("Ethsmall", "\u{00D0}"),
+    ("Fsmall", "F"),
+    ("Gravesmall", "`"),
+    ("Gsmall", "G"),
+    ("Hsmall", "H"),
+    ("Hungarumlautsmall", "\u{02DD}"),
+    ("Iacutesmall", "\u{00CD}"),
+    ("Icircumflexsmall", "\u{00CE}"),
+    ("Idieresissmall", "\u{00CF}"),
+    ("Ifraktur", "\u{2111}"),
+    ("Igravesmall", "\u{00CC}"),
+    ("Ismall", "I"),
+    ("Jsmall", "J"),
+    ("Ksmall", "K"),
+    ("Lslashsmall", "\u{0141}"),
+    ("Lsmall", "L"),
+    ("Macronsmall", "\u{00AF}"),
+    ("Msmall", "M"),
+    ("Nsmall", "N"),
+    ("Ntildesmall", "\u{00D1}"),
+    ("OEsmall", "\u{0152}"),
+    ("Oacutesmall", "\u{00D3}"),
+    ("Ocircumflexsmall", "\u{00D4}"),
+    ("Odieresissmall", "\u{00D6}"),
+    ("Ogoneksmall", "\u{02DB}"),
+    ("Ogravesmall", "\u{00D2}"),
+    ("Oslashsmall", "\u{00D8}"),
+    ("Osmall", "O"),
+    ("Otildesmall", "\u{00D5}"),
+    ("Psmall", "P"),
+    ("Qsmall", "Q"),
+    ("Rfraktur", "\u{211C}"),
+    ("Ringsmall", "\u{02DA}"),
+    ("Rsmall", "R"),
+    ("Scaronsmall", "\u{0160}"),
+    ("Ssmall", "S"),
+    ("Thornsmall", "\u{00DE}"),
+    ("Tildesmall", "\u{02DC}"),
+    ("Tsmall", "T"),
+    ("Uacutesmall", "\u{00DA}"),
+    ("Ucircumflexsmall", "\u{00DB}"),
+    ("Udieresissmall", "\u{00DC}"),
+    ("Ugravesmall", "\u{00D9}"),
+    ("Upsilon1", "\u{03D2}"),
+    ("Usmall", "U"),
+    ("Vsmall", "V"),
+    ("Wsmall", "W"),
+    ("Xsmall", "X"),
+    ("Yacutesmall", "\u{00DD}"),
+    ("Ydieresissmall", "\u{0178}"),
+    ("Ysmall", "Y"),
+    ("Zcaronsmall", "\u{017D}"),
+    ("Zsmall", "Z"),
+    ("aleph", "\u{2135}"),
+    ("ampersandsmall", "&"),
+    ("angle", "\u{2220}"),
+    ("angleleft", "\u{2329}"),
+    ("angleright", "\u{232A}"),
+    ("arrowboth", "\u{2194}"),
+    ("arrowdblboth", "\u{21D4}"),
+    ("arrowdbldown", "\u{21D3}"),
+    ("arrowdblleft", "\u{21D0}"),
+    ("arrowdblright", "\u{21D2}"),
+    ("arrowdblup", "\u{21D1}"),
+    ("arrowdown", "\u{2193}"),
+    ("arrowhorizex", "\u{2014}"),
+    ("arrowleft", "\u{2190}"),
+    ("arrowright", "\u{2192}"),
+    ("arrowup", "\u{2191}"),
+    ("arrowvertex", "|"),
+    ("asuperior", "\u{1D43}"),
+    ("braceex", "|"),
+    ("braceleftbt", "{"),
+    ("braceleftmid", "{"),
+    ("bracelefttp", "{"),
+    ("bracerightbt", "}"),
+    ("bracerightmid", "}"),
+    ("bracerighttp", "}"),
+    ("bracketleftbt", "["),
+    ("bracketleftex", "["),
+    ("bracketlefttp", "["),
+    ("bracketrightbt", "]"),
+    ("bracketrightex", "]"),
+    ("bracketrighttp", "]"),
+    ("bsuperior", "\u{1D47}"),
+    ("carriagereturn", "\u{21B5}"),
+    ("centinferior", "\u{00A2}"),
+    ("centoldstyle", "\u{00A2}"),
+    ("centsuperior", "\u{00A2}"),
+    ("circlemultiply", "\u{2297}"),
+    ("circleplus", "\u{2295}"),
+    ("club", "\u{2663}"),
+    ("colonmonetary", "\u{20A1}"),
+    ("commainferior", ","),
+    ("commasuperior", ","),
+    ("copyrightsans", "\u{00A9}"),
+    ("copyrightserif", "\u{00A9}"),
+    ("diamond", "\u{2666}"),
+    ("dollarinferior", "$"),
+    ("dollaroldstyle", "$"),
+    ("dollarsuperior", "$"),
+    ("dotmath", "\u{22C5}"),
+    ("dsuperior", "\u{1D48}"),
+    ("eightinferior", "\u{2088}"),
+    ("eightoldstyle", "8"),
+    ("eightsuperior", "\u{2078}"),
+    ("element", "\u{2208}"),
+    ("emptyset", "\u{2205}"),
+    ("equivalence", "\u{2261}"),
+    ("esuperior", "\u{1D49}"),
+    ("exclamdownsmall", "\u{00A1}"),
+    ("exclamsmall", "!"),
+    ("figuredash", "\u{2012}"),
+    ("fiveeighths", "\u{215D}"),
+    ("fiveinferior", "\u{2085}"),
+    ("fiveoldstyle", "5"),
+    ("fivesuperior", "\u{2075}"),
+    ("fourinferior", "\u{2084}"),
+    ("fouroldstyle", "4"),
+    ("foursuperior", "\u{2074}"),
+    ("gradient", "\u{2207}"),
+    ("heart", "\u{2665}"),
+    ("hypheninferior", "-"),
+    ("hyphensuperior", "-"),
+    ("integralbt", "\u{2321}"),
+    ("integralex", "\u{222B}"),
+    ("integraltp", "\u{2320}"),
+    ("intersection", "\u{2229}"),
+    ("isuperior", "\u{2071}"),
+    ("logicaland", "\u{2227}"),
+    ("logicalor", "\u{2228}"),
+    ("lsuperior", "\u{02E1}"),
+    ("minute", "\u{2032}"),
+    ("msuperior", "\u{1D50}"),
+    ("nineinferior", "\u{2089}"),
+    ("nineoldstyle", "9"),
+    ("ninesuperior", "\u{2079}"),
+    ("notelement", "\u{2209}"),
+    ("notsubset", "\u{2284}"),
+    ("nsuperior", "\u{207F}"),
+    ("onedotenleader", "\u{2024}"),
+    ("oneeighth", "\u{215B}"),
+    ("onefitted", "1"),
+    ("oneinferior", "\u{2081}"),
+    ("oneoldstyle", "1"),
+    ("onethird", "\u{2153}"),
+    ("osuperior", "\u{1D52}"),
+    ("parenleftbt", "("),
+    ("parenleftex", "("),
+    ("parenleftinferior", "\u{208D}"),
+    ("parenleftsuperior", "\u{207D}"),
+    ("parenlefttp", "("),
+    ("parenrightbt", ")"),
+    ("parenrightex", ")"),
+    ("parenrightinferior", "\u{208E}"),
+    ("parenrightsuperior", "\u{207E}"),
+    ("parenrighttp", ")"),
+    ("periodinferior", "."),
+    ("periodsuperior", "."),
+    ("perpendicular", "\u{22A5}"),
+    ("propersubset", "\u{2282}"),
+    ("propersuperset", "\u{2283}"),
+    ("proportional", "\u{221D}"),
+    ("questiondownsmall", "\u{00BF}"),
+    ("questionsmall", "?"),
+    ("radicalex", "\u{203E}"),
+    ("reflexsubset", "\u{2286}"),
+    ("reflexsuperset", "\u{2287}"),
+    ("registersans", "\u{00AE}"),
+    ("registerserif", "\u{00AE}"),
+    ("rsuperior", "\u{02B3}"),
+    ("rupiah", "Rp"),
+    ("second", "\u{2033}"),
+    ("seveneighths", "\u{215E}"),
+    ("seveninferior", "\u{2087}"),
+    ("sevenoldstyle", "7"),
+    ("sevensuperior", "\u{2077}"),
+    ("similar", "\u{223C}"),
+    ("sixinferior", "\u{2086}"),
+    ("sixoldstyle", "6"),
+    ("sixsuperior", "\u{2076}"),
+    ("spade", "\u{2660}"),
+    ("ssuperior", "\u{02E2}"),
+    ("therefore", "\u{2234}"),
+    ("threeeighths", "\u{215C}"),
+    ("threeinferior", "\u{2083}"),
+    ("threeoldstyle", "3"),
+    ("threequartersemdash", "\u{2014}"),
+    ("trademarksans", "\u{2122}"),
+    ("trademarkserif", "\u{2122}"),
+    ("tsuperior", "\u{1D57}"),
+    ("twodotenleader", "\u{2025}"),
+    ("twoinferior", "\u{2082}"),
+    ("twooldstyle", "2"),
+    ("twothirds", "\u{2154}"),
+    ("union", "\u{222A}"),
+    ("weierstrass", "\u{2118}"),
+    ("zeroinferior", "\u{2080}"),
+    ("zerooldstyle", "0"),
+    ("zerosuperior", "\u{2070}"),
+];
+
+/// Unicode for ZapfDingbats glyph names `a1`..=`a206`. Unused slots stay NUL.
+const ZAPF_DINGBAT: [char; 207] = [
+    '\0', '\u{2701}', '\u{2702}', '\u{2704}', '\u{260E}', '\u{2706}', '\u{271D}', '\u{271E}',
+    '\u{271F}', '\u{2720}', '\u{2721}', '\u{261B}', '\u{261E}', '\u{270C}', '\u{270D}', '\u{270E}',
+    '\u{270F}', '\u{2711}', '\u{2712}', '\u{2713}', '\u{2714}', '\u{2715}', '\u{2716}', '\u{2717}',
+    '\u{2718}', '\u{2719}', '\u{271A}', '\u{271B}', '\u{271C}', '\u{2722}', '\u{2723}', '\u{2724}',
+    '\u{2725}', '\u{2726}', '\u{2727}', '\u{2605}', '\u{2729}', '\u{272A}', '\u{272B}', '\u{272C}',
+    '\u{272D}', '\u{272E}', '\u{272F}', '\u{2730}', '\u{2731}', '\u{2732}', '\u{2733}', '\u{2734}',
+    '\u{2735}', '\u{2736}', '\u{2737}', '\u{2738}', '\u{2739}', '\u{273A}', '\u{273B}', '\u{273C}',
+    '\u{273D}', '\u{273E}', '\u{273F}', '\u{2740}', '\u{2741}', '\u{2742}', '\u{2743}', '\u{2744}',
+    '\u{2745}', '\u{2746}', '\u{2747}', '\u{2748}', '\u{2749}', '\u{274A}', '\u{274B}', '\u{25CF}',
+    '\u{274D}', '\u{25A0}', '\u{274F}', '\u{2751}', '\u{25B2}', '\u{25BC}', '\u{25C6}', '\u{2756}',
+    '\0', '\u{25D7}', '\u{2758}', '\u{2759}', '\u{275A}', '\u{276F}', '\u{2771}', '\u{2772}',
+    '\u{2773}', '\u{2768}', '\u{2769}', '\u{276C}', '\u{276D}', '\u{276A}', '\u{276B}', '\u{2774}',
+    '\u{2775}', '\u{275B}', '\u{275C}', '\u{275D}', '\u{275E}', '\u{2761}', '\u{2762}', '\u{2763}',
+    '\u{2764}', '\u{2710}', '\u{2765}', '\u{2766}', '\u{2767}', '\u{2660}', '\u{2665}', '\u{2666}',
+    '\u{2663}', '\0', '\0', '\0', '\0', '\u{2709}', '\u{2708}', '\u{2707}', '\u{2460}', '\u{2461}',
+    '\u{2462}', '\u{2463}', '\u{2464}', '\u{2465}', '\u{2466}', '\u{2467}', '\u{2468}', '\u{2469}',
+    '\u{2776}', '\u{2777}', '\u{2778}', '\u{2779}', '\u{277A}', '\u{277B}', '\u{277C}', '\u{277D}',
+    '\u{277E}', '\u{277F}', '\u{2780}', '\u{2781}', '\u{2782}', '\u{2783}', '\u{2784}', '\u{2785}',
+    '\u{2786}', '\u{2787}', '\u{2788}', '\u{2789}', '\u{278A}', '\u{278B}', '\u{278C}', '\u{278D}',
+    '\u{278E}', '\u{278F}', '\u{2790}', '\u{2791}', '\u{2792}', '\u{2793}', '\u{2794}', '\u{2192}',
+    '\u{27A3}', '\u{2194}', '\u{2195}', '\u{2799}', '\u{279B}', '\u{279C}', '\u{279D}', '\u{279E}',
+    '\u{279F}', '\u{27A0}', '\u{27A1}', '\u{27A2}', '\u{27A4}', '\u{27A5}', '\u{27A6}', '\u{27A7}',
+    '\u{27A8}', '\u{27A9}', '\u{27AB}', '\u{27AD}', '\u{27AF}', '\u{27B2}', '\u{27B3}', '\u{27B5}',
+    '\u{27B8}', '\u{27BA}', '\u{27BB}', '\u{27BC}', '\u{27BD}', '\u{27BE}', '\u{279A}', '\u{27AA}',
+    '\u{27B6}', '\u{27B9}', '\u{2798}', '\u{27B4}', '\u{27B7}', '\u{27AC}', '\u{27AE}', '\u{27B1}',
+    '\u{2703}', '\u{2750}', '\u{2752}', '\u{276E}', '\u{2770}',
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +692,37 @@ mod tests {
     fn ligatures_resolve() {
         assert_eq!(glyph_to_string("fi").as_deref(), Some("fi"));
         assert_eq!(glyph_to_string("ffl").as_deref(), Some("ffl"));
+    }
+
+    #[test]
+    fn expert_and_symbol_names_map_to_sensible_unicode() {
+        assert_eq!(glyph_to_string("Asmall").as_deref(), Some("A"));
+        assert_eq!(glyph_to_string("oneoldstyle").as_deref(), Some("1"));
+        assert_eq!(glyph_to_string("onehalf").as_deref(), Some("\u{00BD}"));
+        assert_eq!(glyph_to_string("oneeighth").as_deref(), Some("\u{215B}"));
+        assert_eq!(glyph_to_string("infinity").as_deref(), Some("\u{221E}"));
+        assert_eq!(glyph_to_string("arrowleft").as_deref(), Some("\u{2190}"));
+        assert_eq!(glyph_to_string("parenlefttp").as_deref(), Some("("));
+    }
+
+    #[test]
+    fn zapf_dingbat_names_map_to_unicode_dingbats() {
+        assert_eq!(glyph_to_string("a19").as_deref(), Some("\u{2713}"));
+        assert_eq!(glyph_to_string("a71").as_deref(), Some("\u{25CF}"));
+        assert_eq!(glyph_to_string("a191").as_deref(), Some("\u{27BE}"));
+        assert!(glyph_to_string("a80").is_none());
+        assert!(glyph_to_string("a").is_some());
+        assert!(glyph_to_string("alpha").is_some());
+    }
+
+    #[test]
+    fn extra_glyph_table_is_sorted_for_binary_search() {
+        for pair in EXTRA_GLYPHS.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "{} >= {}", pair[0].0, pair[1].0);
+        }
+        for (name, text) in EXTRA_GLYPHS {
+            assert_eq!(glyph_to_string(name).as_deref(), Some(*text), "{name}");
+        }
     }
 
     #[test]
