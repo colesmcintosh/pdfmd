@@ -202,7 +202,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 ## Architecture
 
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
-- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
+- `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, predefined Unicode CJK CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
 - `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
 - `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
 
@@ -211,7 +211,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
 - Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
-- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined CJK CMaps and collections such as Adobe-Japan1 are not loaded; those fonts still need ToUnicode.
+- Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined Unicode CJK CMaps (`UniGB-UCS2-H`, `UniJIS-UTF16-H`, and the other `Uni*-UCS2/UTF8/UTF16/UTF32-H/V` names) decode character codes directly as Unicode. Non-Unicode predefined CMaps such as `GBK-EUC-H`, `90ms-RKSJ-H`, and `ETen-B5-H` need large code-to-CID tables that are not bundled; those fonts still need ToUnicode. Collections such as Adobe-Japan1 are not loaded.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated DEFLATE) are repaired best-effort.
 - URI links come from `/Link` annotations. Internal `/GoTo` / `/Dest` jumps, other annotation subtypes, and a general annotation toolkit are out of scope.
 
