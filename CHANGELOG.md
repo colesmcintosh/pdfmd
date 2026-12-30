@@ -13,10 +13,11 @@ covering changes since `v0.4.1`.
 ### Fixed
 
 - Image links now emit a valid CommonMark destination when `--extract-images` / `image_dir` contains spaces or other characters that cannot appear in a bare destination. Paths that were already valid stay unchanged, so `![](figs/img-001.png)` does not churn. The library, CLI, C ABI, and Python bindings share this rewrite. ([#83](https://github.com/colesmcintosh/pdfmd/issues/83))
+- Extracted PDF text is escaped when it would otherwise become Markdown or HTML: literal `*`, `_`, links, `<tag>`, autolinks, `&amp;`, `+` / `>` line starts, thematic breaks, and table-cell markup. Citations like `[1]`, spaced `*`, and `<sup>` / `<sub>` are unchanged.
 
 ### Changed
 
-- **Breaking change for Python users.** The bindings now require Python 3.11 or later. The Rust CLI is unchanged.
+- **Breaking change for Python users.** The bindings now require Python 3.11 or later, and building them needs setuptools 84.1.0 or newer. The Rust CLI is unchanged. ([#84](https://github.com/colesmcintosh/pdfmd/pull/84))
 
 ## [0.5.0] - 2026-12-04
 

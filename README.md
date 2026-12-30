@@ -82,7 +82,7 @@ print!("{}", result.markdown); // result.images is populated when image_dir is s
 
 ### Python
 
-The bindings require Python 3.11 or later.
+The bindings require Python 3.11 or later. Building the package needs setuptools 84.1.0 or newer.
 
 The crate builds a `cdylib` (`src/ffi.rs`) bound from `python/` via `ctypes` — no PyO3, no maturin, and no runtime packages. The PyPI name `pdfmd` belongs to an unrelated project, so install from a checkout:
 
@@ -102,12 +102,12 @@ result.write_images("figs")
 batch = pdfmd.convert_many(["a.pdf", "b.pdf", raw_bytes], workers=8)
 ```
 
-An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library.
+An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library. That Python CLI uses argparse, so a usage error exits with status 2; conversion and I/O failures still exit 1.
 
 ### C ABI
 
 ```c
-PdfmdResult *r = pdfmd_convert(bytes, len, false, NULL);
+PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
 pdfmd_result_free(r);
@@ -123,6 +123,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
 - **Headings:** recovers hierarchy from tagged-PDF roles, font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`).
 - **Text & margins:** preserves bullet/ordered lists (including wrapped multi-line items), bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, repeating header/footer stripping, and rotated margin stamps.
+- **Escaping:** extracted text is escaped only where CommonMark/GFM would otherwise treat it as syntax (`\<tag>`, `\*stars\*`, `\+ item`, `\|` in tables). Intentional markup — headings, lists, emphasis, fenced code, and `<sup>` / `<sub>` — is left intact.
 
 ## Performance
 
@@ -168,7 +169,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-569 Rust tests (459 library unit + 26 CLI + 31 integration + 48 end-to-end quality + 5 scorer unit tests) plus 37 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Four additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+569 Rust tests (459 library unit + 26 CLI + 31 integration + 48 end-to-end quality + 5 scorer unit tests) plus 39 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Four additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features

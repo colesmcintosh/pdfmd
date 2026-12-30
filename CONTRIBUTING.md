@@ -113,5 +113,6 @@ The release is built with the runner's stable toolchain, not with the
 ### PyPI
 
 Do not publish the Python package. The `pdfmd` name on PyPI belongs to
-an unrelated project. Bindings stay `pip install ./python` from a
-checkout.
+an unrelated project. The bindings require Python 3.11 or later, and
+building them needs setuptools 84.1.0 or newer. Bindings stay
+`pip install ./python` from a checkout.
