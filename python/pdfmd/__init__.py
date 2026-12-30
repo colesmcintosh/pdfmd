@@ -125,9 +125,10 @@ def convert(
     """Convert the bytes of a PDF into Markdown.
 
     ``page_breaks`` inserts a ``---`` rule between pages. ``image_dir`` is
-    the directory name embedded in ``![](dir/img-NNN.ext)`` links; when it is
-    ``None`` images are ignored entirely. ``empty_pages`` on the result lists
-    1-based pages that had no text layer.
+    the directory name embedded in ``![](dir/img-NNN.ext)`` links, wrapped as
+    ``![](<dir/img-NNN.ext>)`` when CommonMark cannot parse the path bare;
+    when it is ``None`` images are ignored entirely. ``empty_pages`` on the
+    result lists 1-based pages that had no text layer.
     """
     # `bytes(...)` is a no-op for bytes input, and the cast below hands the
     # pointer over without a second copy of what may be a large file.
