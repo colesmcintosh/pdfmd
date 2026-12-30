@@ -1060,7 +1060,7 @@ mod tests {
         };
         let mut roles = RoleMap::new();
         roles.insert((4, 1), Role::Heading(2));
-        let md = format_pages_with_indices(&[page.clone()], &roles, Some(&[4]));
+        let md = format_pages_with_indices(std::slice::from_ref(&page), &roles, Some(&[4]));
         assert_eq!(md[0], "## Tagged");
         let missed = format_pages(&[page], &roles);
         assert_eq!(missed[0], "Tagged");
