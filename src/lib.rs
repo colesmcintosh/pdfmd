@@ -525,4 +525,76 @@ stream
         body.extend_from_slice(b"\nendstream\nendobj\n");
         crate::pdf::test_pdf::build_xref_pdf(&body)
     }
+
+    fn encoded_text_pdf(base_font: &str, encoding: Option<&str>, shown: &[u8]) -> Vec<u8> {
+        let encoding_entry = encoding
+            .map(|name| format!("/Encoding/{name}"))
+            .unwrap_or_default();
+        let mut content = b"BT /F1 12 Tf (".to_vec();
+        for &b in shown {
+            match b {
+                b'(' | b')' | b'\\' => {
+                    content.push(b'\\');
+                    content.push(b);
+                }
+                0x20..=0x7E => content.push(b),
+                _ => content.extend_from_slice(format!("\\{b:03o}").as_bytes()),
+            }
+        }
+        content.extend_from_slice(b") Tj ET");
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+4 0 obj <</Length {}>>
+stream
+",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(&content);
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        body.extend_from_slice(
+            format!(
+                "5 0 obj <</Type/Font/Subtype/Type1/BaseFont/{base_font}{encoding_entry}>> endobj\n"
+            )
+            .as_bytes(),
+        );
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
+    #[test]
+    fn convert_symbol_font_without_encoding_emits_greek_and_math() {
+        let bytes = encoded_text_pdf("Symbol", None, &[0x41, 0x70, 0xA5]);
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(
+            out.markdown.contains('\u{0391}')
+                && out.markdown.contains('\u{03C0}')
+                && out.markdown.contains('\u{221E}'),
+            "{}",
+            out.markdown
+        );
+    }
+
+    #[test]
+    fn convert_zapf_dingbats_without_encoding_emits_dingbats() {
+        let bytes = encoded_text_pdf("ZapfDingbats", None, &[0x33, 0x6C]);
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains('\u{2713}'), "{}", out.markdown);
+        assert!(out.markdown.contains('\u{25CF}'), "{}", out.markdown);
+        assert!(!out.markdown.contains('3'));
+    }
+
+    #[test]
+    fn convert_mac_expert_encoding_emits_small_caps_figures_fractions_ligatures() {
+        let bytes = encoded_text_pdf(
+            "Times-Roman",
+            Some("MacExpertEncoding"),
+            &[0x61, 0x31, 0x48, 0x57],
+        );
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("A1\u{00BD}fi"), "{}", out.markdown);
+    }
 }
