@@ -533,6 +533,81 @@ stream
     build_xref_pdf(&body)
 }
 
+#[test]
+fn tex_style_subscript_drop_is_recovered() {
+    // 1.636 / 10.91 ≈ 0.14996 em, the rounded TeX drop that sample.pdf uses.
+    let content = "BT /F1 10.91 Tf 20 100 Td (The LLM) Tj \
+        /F1 7.97 Tf -1.636 Ts (gen) Tj \
+        /F1 10.91 Tf 0 Ts ( model is ready.) Tj ET";
+    let body = format!(
+        "%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 4 0 R>>>>/MediaBox[0 0 300 200]/Contents 5 0 R>> endobj
+4 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj
+5 0 obj <</Length {}>>
+stream
+{content}
+endstream
+endobj
+",
+        content.len()
+    );
+    let pdf = build_xref_pdf(body.as_bytes());
+    let md = pdfmd::convert_pdf_to_markdown(&pdf, &Default::default())
+        .unwrap()
+        .markdown;
+    assert!(md.contains("LLM<sub>gen</sub> model is ready."), "{md}");
+}
+
+#[test]
+fn sample_pdf_recovers_tex_subscripts_consistently() {
+    let bytes = std::fs::read(reference_pdf()).expect("read fixture");
+    let md = pdfmd::convert_pdf_to_markdown(&bytes, &Default::default())
+        .unwrap()
+        .markdown;
+    assert!(
+        md.contains("large language model LLM<sub>gen</sub>"),
+        "{md}"
+    );
+    assert!(
+        md.contains("LLM<sub>gen</sub>:") || md.contains("from LLM<sub>gen</sub>"),
+        "{md}"
+    );
+    assert!(
+        md.contains("(r<sub>1</sub>, a<sub>1</sub>), . . . (r<sub>n</sub>, a<sub>n</sub>) ∼ LLM<sub>gen</sub>(q)"),
+        "{md}"
+    );
+    assert!(
+        md.contains(
+            "P = {(r<sub>1</sub>, a<sub>1</sub>), . . . (r<sub>n</sub>, a<sub>n</sub>)} (2)"
+        ),
+        "{md}"
+    );
+    assert!(md.contains("V<sub>1</sub> and V<sub>2</sub>"), "{md}");
+    assert!(
+        md.contains("V<sub>1</sub> and V<sub>2</sub> are clustered together if dist(V<sub>1</sub>, V<sub>2</sub>)"),
+        "{md}"
+    );
+    assert!(md.contains("LLM<sub>critic</sub>"), "{md}");
+    assert!(md.contains("Emb(r<sub>i</sub>) ∈ R<sup>d</sup>"), "{md}");
+    assert!(md.contains("Base LLM (LLM<sub>gen</sub>)"), "{md}");
+    assert!(
+        md.contains("Confidence Scoring LLM (LLM<sub>critic</sub>)"),
+        "{md}"
+    );
+    assert!(!md.contains("LLMgen"), "{md}");
+    assert!(!md.contains("LLMcritic"), "{md}");
+    assert!(!md.contains("dist(V1, V2)"), "{md}");
+    // Same-baseline numerals and ordinary LLM mentions stay flat.
+    assert!(md.contains("2022"), "{md}");
+    assert!(md.contains("sampled from an LLM and"), "{md}");
+    assert!(
+        md.contains("5.660(-71.72%)"),
+        "table percentages must not become scripts:\n{md}"
+    );
+}
+
 fn text_then_blank_pdf() -> Vec<u8> {
     let content = b"BT /F1 12 Tf (Hello) Tj ET";
     let mut body = format!(
