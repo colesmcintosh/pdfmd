@@ -79,7 +79,13 @@ pub(super) fn escape_cell(text: &str) -> String {
             rest = &rest[link_len..];
             continue;
         }
-        let next = next_special_cell_markup(rest).unwrap_or(rest.len());
+        // `[1]` citations and other non-link `[` must not yield a zero-length
+        // chunk: that used to spin forever on table cells with references.
+        let next = match next_special_cell_markup(rest) {
+            Some(0) => rest.chars().next().map(char::len_utf8).unwrap_or(1),
+            Some(n) => n,
+            None => rest.len(),
+        };
         let chunk = &rest[..next];
         for ch in escape_inline(chunk).chars() {
             if ch == '|' {
@@ -456,5 +462,58 @@ mod tests {
             "3.3 · 10<sup>18</sup>"
         );
         assert_eq!(escape_cell("H<sub>2</sub>O"), "H<sub>2</sub>O");
+    }
+
+    #[test]
+    fn table_cells_keep_citations_and_emitted_links() {
+        // A citation is not a Markdown link; it must not hang and must stay
+        // literal so `[1]` in a table cell still reads as a citation.
+        assert_eq!(escape_cell("[1]"), "[1]");
+        assert_eq!(escape_cell("see [2, 3] and [4]"), "see [2, 3] and [4]");
+        // Links we already emitted keep their destination, with `|` escaped.
+        assert_eq!(
+            escape_cell("[docs](https://example.com/a|b)"),
+            "[docs](https://example.com/a\\|b)"
+        );
+        assert_eq!(
+            escape_cell("[docs](<https://example.com/a b>)"),
+            "[docs](<https://example.com/a b>)"
+        );
+        assert_eq!(
+            escape_cell("[a(b)](https://example.com/x(y))"),
+            "[a(b)](https://example.com/x(y))"
+        );
+        assert_eq!(escape_cell("10<sup>18</sup> [1]"), "10<sup>18</sup> [1]");
+        // A backslash in the label is part of the link, not a cell split.
+        assert_eq!(
+            escape_cell("[a\\]b](https://example.com)"),
+            "[a\\]b](https://example.com)"
+        );
+    }
+
+    #[test]
+    fn paragraph_tab_indent_is_not_a_code_block() {
+        assert_eq!(
+            escape_paragraph("\tindented like a code block".into()),
+            "&#32;indented like a code block"
+        );
+    }
+
+    #[test]
+    fn html_comments_processing_instructions_and_hex_entities_are_escaped() {
+        assert_eq!(escape_inline("<!-- secret -->"), "\\<!-- secret -->");
+        assert_eq!(escape_inline("<?xml version?>"), "\\<?xml version?>");
+        assert_eq!(escape_inline("code &#x2A; here"), "code &amp;#x2A; here");
+        assert_eq!(escape_inline("code &#X2a; here"), "code &amp;#X2a; here");
+    }
+
+    #[test]
+    fn mixed_thematic_markers_and_scheme_without_name_stay_literal() {
+        assert_eq!(escape_paragraph("*-*-*".into()), "*-*-*");
+        assert_eq!(escape_inline("://example.com"), "://example.com");
+        assert_eq!(
+            escape_inline("See https://example.com/a?b=c&d=1."),
+            "See https://example.com/a?b=c&d=1."
+        );
     }
 }
