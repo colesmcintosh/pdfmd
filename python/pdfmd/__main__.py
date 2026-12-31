@@ -10,13 +10,24 @@ from __future__ import annotations
 
 import argparse
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
+from email.message import Message
 from pathlib import Path
-from typing import BinaryIO, List, Optional
+from typing import Any, BinaryIO, List, Optional
 
 from . import PdfError, __version__, convert
 
 USAGE = "pdfmd [OPTIONS] <INPUT>"
+
+# Match the Rust CLI's curl flags: 120s, 10 redirects, 2 GiB. The size cap
+# is well above hundred-megabyte documents (VISION.md) and the CLI already
+# holds the whole file in memory.
+_FETCH_TIMEOUT_SECS = 120
+_FETCH_MAX_REDIRECTS = 10
+_FETCH_MAX_BYTES = 2 * 1024 * 1024 * 1024
+_FETCH_CHUNK = 1024 * 1024
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -28,7 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "input",
         metavar="INPUT",
-        help='path to the input PDF, an http(s):// URL, or "-" for stdin',
+        help='path to the input PDF, an http(s):// URL, or "-" for stdin (http/https only)',
     )
     parser.add_argument(
         "-o",
@@ -83,16 +94,107 @@ def _empty_page_warning(pages: List[int]) -> Optional[str]:
     )
 
 
+class _HttpHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only onto http/https, with a bounded hop count.
+
+    CPython already refuses ``file://`` redirects, but still allows
+    ``ftp://``. Tighten that to http/https so a Location header cannot
+    jump to another scheme urllib knows how to open.
+    """
+
+    max_redirections = _FETCH_MAX_REDIRECTS
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Message,
+    ) -> Any:
+        location = headers.get("location") or headers.get("uri")
+        if location is not None:
+            scheme = urllib.parse.urlparse(location).scheme.lower()
+            if scheme not in ("http", "https", ""):
+                raise urllib.error.HTTPError(
+                    location,
+                    code,
+                    f"{msg} - Redirection to url '{location}' is not allowed",
+                    headers,
+                    fp,
+                )
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
+
+
+def _url_opener() -> urllib.request.OpenerDirector:
+    # HTTP/HTTPS only: no FileHandler, FTPHandler, or DataHandler. Proxy
+    # support stays so HTTP_PROXY/HTTPS_PROXY still work.
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.UnknownHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        _HttpHttpsRedirectHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+def _read_capped(response: object, limit: int) -> bytes:
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        raw_length = headers.get("Content-Length")
+        if raw_length is not None:
+            try:
+                if int(raw_length) > limit:
+                    raise OSError(f"download exceeds the {limit}-byte size limit")
+            except ValueError:
+                pass
+    chunks: List[bytes] = []
+    total = 0
+    read = getattr(response, "read")
+    while True:
+        chunk = read(min(_FETCH_CHUNK, limit - total + 1))
+        if not isinstance(chunk, bytes):
+            raise OSError("URL did not return bytes")
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise OSError(f"download exceeds the {limit}-byte size limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _fetch_url(
+    url: str,
+    opener: Optional[object] = None,
+    timeout: Optional[float] = None,
+) -> bytes:
+    if not url.startswith(("http://", "https://")):
+        raise OSError(f"only http(s) URLs can be fetched: {url}")
+    if opener is None:
+        opener = _url_opener()
+    if timeout is None:
+        timeout = _FETCH_TIMEOUT_SECS
+    open_url = getattr(opener, "open")
+    with open_url(url, timeout=timeout) as response:
+        return _read_capped(response, _FETCH_MAX_BYTES)
+
+
 def _read(source: str, stdin: BinaryIO) -> bytes:
     if source == "-":
         return stdin.read()
     if source.startswith(("http://", "https://")):
-        # The scheme is checked above, so this can't reach file:// or friends.
-        with urllib.request.urlopen(source) as response:
-            payload: object = response.read()
-        if not isinstance(payload, bytes):
-            raise OSError(f"URL {source} did not return bytes")
-        return payload
+        return _fetch_url(source)
     return Path(source).read_bytes()
 
 
