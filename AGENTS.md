@@ -23,7 +23,7 @@ interpreter, heuristics, argv parser) is implemented in this crate.
 src/pdf/          byte-level PDF reader (xref, objects, filters, deflate,
                   xref repair for damaged files)
 src/extract/      fonts, CMaps, content-stream interpreter, images, layout
-src/heuristics/   columns, tables, headings, lists, emphasis → Markdown
+src/heuristics/   columns, tables, TOC, headings, lists, emphasis → Markdown
 src/lib.rs        public API + title promotion + image-mark rewrite
 src/cli.rs        argv parser, file/URL/stdin I/O (no clap)
 src/ffi.rs        C ABI over convert_pdf_to_markdown (cdylib)
