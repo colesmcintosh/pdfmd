@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Changed
+
+- README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
+
 ### Fixed
 
 - Table cells that contain citations such as `[1]` no longer hang while
@@ -23,6 +27,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
   FlateDecode inflater (including the decompressed-size cap), the object /
   xref / repair parsers, and the content-stream tokenizer. Entry points stay
