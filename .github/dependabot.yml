@@ -1,9 +1,30 @@
-# Only Actions drift. `[dependencies]` is empty, and the Python package
-# is stdlib plus the cdylib, so a cargo or pip ecosystem would open
-# updates against nothing.
+# Action SHA pins, the isolated fuzz crate (`libfuzzer-sys`), and the
+# Python package's setuptools build-system floor. The library crate's
+# `[dependencies]` is empty on purpose, so a root cargo ecosystem would
+# open updates against nothing.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    groups:
+      fuzz:
+        patterns:
+          - "*"
+  - package-ecosystem: pip
+    directory: /python
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns:
+          - "*"

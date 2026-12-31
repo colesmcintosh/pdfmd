@@ -83,10 +83,13 @@ the minimized bytes under the normal `cargo test` suite.
 Third-party actions in [`.github/workflows/`](.github/workflows/) are pinned
 to a full commit SHA, with the release tag in a trailing comment
 (`owner/action@<40-char-sha> # vX.Y.Z`). Do not replace a pin with a
-floating tag such as `@v7`. Dependabot watches the `github-actions`
-ecosystem and opens pull requests when a pin can move. Workflows default
-to `permissions: contents: read`; grant a wider token only on the job
-that needs it.
+floating tag such as `@v7`. Dependabot watches `github-actions` at `/`,
+`cargo` at `/fuzz` (`libfuzzer-sys` in the isolated cargo-fuzz crate),
+and `pip` at `/python` (the setuptools build-system floor). Those entries
+are grouped on a weekly schedule. There is no root `cargo` entry:
+`[dependencies]` is empty, so it would open updates against nothing.
+Workflows default to `permissions: contents: read`; grant a wider token
+only on the job that needs it.
 
 ## Releasing
 
