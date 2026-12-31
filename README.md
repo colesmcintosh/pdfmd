@@ -134,6 +134,7 @@ All buffers are `(pointer, length)` pairs with no implied NUL; free every result
 
 - **Columns & bands:** reads multi-column pages left-to-right, top-to-bottom, keeping full-width titles, captions, and tables whole in place while separating side-by-side column tables.
 - **Tables:** emits GFM tables from connected ruled grids and aligned borderless/booktabs columns — handling narrow numeric columns, empty cells, centered `\multirow` labels, staggered headers, and `\rowcolor` shaded bands while filtering underlines, callouts, and justified prose.
+- **Table of contents:** born-digital TOC pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles emit one entry per line with the leaders collapsed. Borderless-table detection does not treat those rows as a GFM table.
 - **Headings:** recovers hierarchy from tagged-PDF roles (`/H`, `/H1`–`/H6`, producer names such as `/Heading 1`, and `/RoleMap` aliases), font size, bold (including wrapped multi-line headings), numbered sections (`3.1`, `A.1`), and named sections (`Abstract`, `Introduction`). Untagged PDFs still use the visual heuristics alone.
 - **Text & margins:** reconstructs nested bullet and ordered lists from starter indent (and tagged-PDF `/L` `/LI` roles when present), including wrapped multi-line items and mixed list types, plus bold/italic emphasis, monospace fenced code blocks, hyphenated word breaks, compound hyphens and URLs that wrap across lines, repeating header/footer stripping, and rotated margin stamps.
 - **Rotated pages:** honours inheritable `/Rotate` (including values that are not a multiple of 90) and rotated text matrices so line grouping follows the displayed reading order on landscape pages.
@@ -184,7 +185,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-825 Rust tests (672 library unit + 27 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 10 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+836 Rust tests (683 library unit + 27 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 10 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -208,7 +209,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
 - `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, predefined Unicode CJK CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
-- `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
+- `src/heuristics/` — column banding, ruled & borderless GFM tables, TOC leader collapse, headings, lists, emphasis, running-margin stripping
 - `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
 
 ## Limitations
