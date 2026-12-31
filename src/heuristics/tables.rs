@@ -425,6 +425,7 @@ fn borderless_run(lines: &[VLine<'_>]) -> Option<(usize, String)> {
     if looks_like_bullet_list(&grid)
         || looks_like_list_rows(&lines[..consumed])
         || looks_like_split_prose(&grid, &columns)
+        || super::toc::looks_like_toc_lines(&lines[..consumed])
     {
         return None;
     }

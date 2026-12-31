@@ -16,6 +16,7 @@ covering changes since `v0.4.1`.
 
 ### Fixed
 
+- Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
 - Table cells that contain citations such as `[1]` no longer hang while
   escaping Markdown. `escape_cell` used to treat a non-link `[` as a
   zero-length skip and spin forever on academic PDFs with numbered
