@@ -24,6 +24,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- CI runs `actionlint` and `zizmor` on pull requests and pushes to `main`. Both are pinned GitHub release binaries with SHA-256 verification. The job is `actionlint`; it is not a required check.
 - The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
   FlateDecode inflater (including the decompressed-size cap), the object /
   xref / repair parsers, and the content-stream tokenizer. Entry points stay

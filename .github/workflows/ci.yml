@@ -96,6 +96,56 @@ jobs:
           forbid '\.pdf$'
           cargo package --locked
 
+  # Workflow YAML, expressions, and shellcheck (`actionlint`) plus GitHub
+  # Actions security (`zizmor`). Advisory: required checks stay `lint`,
+  # `test (ubuntu-latest)`, `python (3.11)`, and `python (3.13)`.
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install actionlint and zizmor
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          # sha256 of actionlint_1.7.12_linux_amd64.tar.gz from
+          # https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_checksums.txt
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          ZIZMOR_VERSION: "1.34.0"
+          # sha256 of zizmor-x86_64-unknown-linux-gnu.tar.gz from the
+          # v1.34.0 GitHub release asset digest (zizmor publishes no
+          # checksums.txt).
+          ZIZMOR_SHA256: "00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50"
+        run: |
+          set -euo pipefail
+          bindir="${HOME}/.local/bin"
+          mkdir -p "$bindir"
+
+          actionlint_archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$actionlint_archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${actionlint_archive}"
+          echo "${ACTIONLINT_SHA256}  ${actionlint_archive}" | sha256sum -c -
+          tar -xzf "$actionlint_archive" -C "$bindir" actionlint
+
+          zizmor_archive="zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$zizmor_archive" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/${zizmor_archive}"
+          echo "${ZIZMOR_SHA256}  ${zizmor_archive}" | sha256sum -c -
+          tar -xzf "$zizmor_archive" -C "$bindir" zizmor
+
+          chmod 0755 "${bindir}/actionlint" "${bindir}/zizmor"
+          echo "$bindir" >> "$GITHUB_PATH"
+          "${bindir}/actionlint" --version
+          "${bindir}/zizmor" --version
+      - name: actionlint
+        run: actionlint -color
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --no-progress .
+
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -253,4 +303,6 @@ jobs:
         with:
           persist-credentials: false
       - name: package
-        run: bash .github/scripts/package-cli.sh "${{ matrix.target }}"
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/package-cli.sh "$TARGET"

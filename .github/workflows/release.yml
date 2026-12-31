@@ -66,7 +66,10 @@ jobs:
       - name: cargo publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked
+        # crates.io is published with CARGO_REGISTRY_TOKEN (CONTRIBUTING.md).
+        # Trusted publishing needs a pending publisher and a GitHub
+        # environment; that is a registry-side change, not this workflow.
+        run: cargo publish --locked # zizmor: ignore[use-trusted-publishing] token publish is the documented crates.io path
 
   binaries:
     name: binary (${{ matrix.target }})
@@ -99,7 +102,9 @@ jobs:
       - name: tag matches Cargo.toml
         run: bash .github/scripts/check-release-tag.sh
       - name: package
-        run: bash .github/scripts/package-cli.sh "${{ matrix.target }}"
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/package-cli.sh "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -112,8 +117,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
-      actions: read
+      contents: write # create the GitHub release and upload CLI archives
+      actions: read # download-artifact reads the binary job outputs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

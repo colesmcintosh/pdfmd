@@ -94,6 +94,21 @@ ecosystem and opens pull requests when a pin can move. Workflows default
 to `permissions: contents: read`; grant a wider token only on the job
 that needs it.
 
+CI also runs `actionlint` (workflow YAML, expressions, and shellcheck on
+`run:` blocks) and `zizmor` (Actions security) on every pull request and
+push to `main`. The job is `actionlint`; it is not a required check. Do
+not rename `lint`, `test (ubuntu-latest)`, `python (3.11)`, or
+`python (3.13)` — those names are the merge gate. Both tools are pinned
+GitHub release binaries with SHA-256 checks in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+(`ACTIONLINT_VERSION` / `ACTIONLINT_SHA256`, `ZIZMOR_VERSION` /
+`ZIZMOR_SHA256`). Dependabot does not bump those pins; update the version
+and checksum together. When a finding is real, fix it: pass expressions
+into `run:` through `env:`, keep `persist-credentials: false` on
+`actions/checkout`, and grant write tokens only on the job that needs
+them. When a finding is an intentional exception, suppress it with a
+narrow `# zizmor: ignore[rule] reason` comment on the flagged line.
+
 ## Releasing
 
 Releases are git tags. [`.github/workflows/release.yml`](.github/workflows/release.yml)

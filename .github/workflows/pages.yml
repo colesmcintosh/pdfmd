@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   deploy:
+    name: deploy
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -25,8 +26,8 @@ jobs:
     # pages:write and the OIDC token are only for this deploy job.
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: write # upload the docs/ Pages artifact
+      id-token: write # Pages OIDC token for deploy-pages
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
