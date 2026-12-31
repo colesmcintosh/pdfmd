@@ -74,7 +74,9 @@ macOS and Windows tests, including the Python wheel job, run on `main`.
 `--all-features` compiles the dev harnesses. `cargo package --locked` is
 the publish-tarball check.
 `#![warn(missing_docs)]` plus `RUSTDOCFLAGS="-D warnings"` keep the
-docs.rs surface complete.
+docs.rs surface complete. `.github/workflows/fuzz.yml` runs every
+cargo-fuzz target weekly; reproducing a CI crash is in
+`CONTRIBUTING.md`.
 
 ## Hard rules
 
