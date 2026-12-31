@@ -33,7 +33,7 @@ jobs:
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     # Forks inherit the workflow; a weekly run there cannot upload to
     # this repo and only burns their minutes.
     if: github.event_name == 'workflow_dispatch' || github.repository == 'colesmcintosh/pdfmd'
@@ -48,7 +48,7 @@ jobs:
       - name: run
         # Step timeout so a hang still leaves the upload step runnable.
         # Job timeout above is the backstop.
-        timeout-minutes: 50
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           mapfile -t targets < <(cargo +nightly fuzz list)
