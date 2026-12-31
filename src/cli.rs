@@ -14,7 +14,8 @@ USAGE:
 ARGS:
     <INPUT>    Path to the input PDF file, an http(s):// URL, or \"-\"
                to read from stdin. URLs are fetched via the `curl`
-               command on PATH. Use -- before an input that begins with a dash.
+               command on PATH (http/https only). Use -- before an
+               input that begins with a dash.
 
 OPTIONS:
     -o, --output <FILE>             Write Markdown to FILE instead of stdout.
@@ -146,6 +147,14 @@ fn is_url(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
 
+/// Cap a download at 2 GiB. VISION.md treats hundred-megabyte documents as
+/// in-scope; born-digital PDFs sit well under this, and the CLI already
+/// holds the whole file in memory. curl only honors `--max-filesize` when
+/// the server sends `Content-Length`.
+const FETCH_MAX_BYTES: &str = "2147483648";
+const FETCH_MAX_REDIRS: &str = "10";
+const FETCH_MAX_TIME_SECS: &str = "120";
+
 /// Fetch a URL by shelling out to `curl`. Staying out of the Rust HTTP /
 /// TLS ecosystem keeps the crate's zero-dependency promise; the cost is a
 /// runtime dependency on `curl`, which is universally available on Linux
@@ -154,23 +163,38 @@ fn fetch_url(url: &str) -> io::Result<Vec<u8>> {
     fetch_url_with(Command::new("curl"), url)
 }
 
+fn curl_fetch_args(url: &str) -> [&str; 18] {
+    [
+        "--fail",       // non-2xx -> curl exits non-zero
+        "--silent",     // suppress progress meter on stderr
+        "--show-error", // but still print actual error messages
+        "--location",   // follow redirects
+        // Without these, curl follows Location onto file://, ftp://, and
+        // other schemes it supports. Restrict both the first hop and
+        // every redirect to http/https.
+        "--proto",
+        "=http,https",
+        "--proto-redir",
+        "=http,https",
+        "--max-redirs",
+        FETCH_MAX_REDIRS,
+        "--max-filesize",
+        FETCH_MAX_BYTES,
+        "--max-time",
+        FETCH_MAX_TIME_SECS,
+        "--user-agent",
+        // Some CDNs reject the default curl UA. A neutral browser-style
+        // string gets us past those without changing behaviour on plain
+        // servers.
+        "Mozilla/5.0 (compatible; pdfmd)",
+        "--",
+        url,
+    ]
+}
+
 fn fetch_url_with(mut cmd: Command, url: &str) -> io::Result<Vec<u8>> {
     let output = cmd
-        .args([
-            "--fail",       // non-2xx -> curl exits non-zero
-            "--silent",     // suppress progress meter on stderr
-            "--show-error", // but still print actual error messages
-            "--location",   // follow redirects
-            "--max-time",
-            "120",
-            "--user-agent",
-            // Some CDNs reject the default curl UA. A neutral browser-style
-            // string gets us past those without changing behaviour on plain
-            // servers.
-            "Mozilla/5.0 (compatible; pdfmd)",
-            "--",
-            url,
-        ])
+        .args(curl_fetch_args(url))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -298,6 +322,7 @@ fn execute(cli: Cli) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     fn fixture() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pdf")
@@ -334,6 +359,25 @@ mod tests {
         assert!(!is_url("/tmp/x.pdf"));
         assert!(!is_url("-"));
         assert!(!is_url(""));
+    }
+
+    #[test]
+    fn curl_fetch_args_restrict_protocols_redirects_and_size() {
+        let args = curl_fetch_args("https://example.com/x.pdf");
+        assert!(args.contains(&"--proto"));
+        assert!(args.contains(&"--proto-redir"));
+        assert!(args.contains(&"=http,https"));
+        assert!(args.contains(&"--max-redirs"));
+        assert!(args.contains(&FETCH_MAX_REDIRS));
+        assert!(args.contains(&"--max-filesize"));
+        assert!(args.contains(&FETCH_MAX_BYTES));
+        assert!(args.contains(&"--max-time"));
+        assert!(args.contains(&FETCH_MAX_TIME_SECS));
+        assert_eq!(*args.last().unwrap(), "https://example.com/x.pdf");
+        let proto = args.iter().position(|&a| a == "--proto").unwrap();
+        assert_eq!(args[proto + 1], "=http,https");
+        let redir = args.iter().position(|&a| a == "--proto-redir").unwrap();
+        assert_eq!(args[redir + 1], "=http,https");
     }
 
     #[test]
@@ -382,13 +426,101 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn fetch_url_with_forwards_protocol_and_redirect_flags() {
+        let log = tmp_path("curl-args");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("printf '%s\\n' \"$@\" > '{}'", log.display()))
+            .arg("curl");
+        let _ = fetch_url_with(cmd, "https://example.invalid/x.pdf");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(&log);
+        for flag in [
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--max-redirs",
+            FETCH_MAX_REDIRS,
+            "--max-filesize",
+            FETCH_MAX_BYTES,
+            "--max-time",
+            FETCH_MAX_TIME_SECS,
+            "--",
+            "https://example.invalid/x.pdf",
+        ] {
+            assert!(
+                recorded.lines().any(|line| line == flag),
+                "missing {flag} in {recorded:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn fetch_url_returns_stdout_on_success() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("printf '%s' '%PDF-1.4'").arg("curl");
+        let bytes = fetch_url_with(cmd, "http://example.invalid/x.pdf").unwrap();
+        assert_eq!(bytes, b"%PDF-1.4");
+    }
+
+    fn serve_http(response: Vec<u8>, requests: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(&response);
+            }
+        });
+        format!("http://{addr}/x.pdf")
+    }
+
+    #[test]
+    fn fetch_url_returns_http_body_on_success() {
+        let url = serve_http(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n%PDF-1.4".to_vec(),
+            1,
+        );
+        let bytes = fetch_url(&url).unwrap();
+        assert_eq!(bytes, b"%PDF-1.4");
+    }
+
+    #[test]
+    fn fetch_url_rejects_file_scheme() {
         let path = tmp_path("curl-file");
         std::fs::write(&path, b"%PDF-1.4").unwrap();
         let url = format!("file://{}", path.display());
-        let bytes = fetch_url(&url).unwrap();
-        assert_eq!(bytes, b"%PDF-1.4");
+        let err = fetch_url(&url).unwrap_err();
         let _ = std::fs::remove_file(&path);
+        assert!(err.to_string().contains("fetch failed"));
+    }
+
+    #[test]
+    fn fetch_url_does_not_follow_file_redirect() {
+        let url = serve_http(
+            b"HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            1,
+        );
+        let err = fetch_url(&url).unwrap_err();
+        assert!(err.to_string().contains("fetch failed"));
+    }
+
+    #[test]
+    fn fetch_url_stops_after_max_redirects() {
+        let url = serve_http(
+            b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            20,
+        );
+        let err = fetch_url(&url).unwrap_err();
+        assert!(err.to_string().contains("fetch failed"));
     }
 
     #[test]
