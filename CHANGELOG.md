@@ -10,6 +10,16 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Table cells that contain citations such as `[1]` no longer hang while
+  escaping Markdown. `escape_cell` used to treat a non-link `[` as a
+  zero-length skip and spin forever on academic PDFs with numbered
+  references in tables.
+- When two URI link annotations cover the same glyphs equally, the
+  smaller `/Rect` is the one emitted. A page-wide link no longer steals
+  text that also sits inside a tighter annotation.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

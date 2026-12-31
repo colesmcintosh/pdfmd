@@ -876,6 +876,14 @@ endobj
     }
 
     #[test]
+    fn stream_with_non_integer_length_scans_for_endstream() {
+        let bytes = b"1 0 obj\n<< /Length /Nope >>\nstream\nABC\nendstream endobj";
+        let mut p = Parser::new(bytes);
+        let (_, obj) = p.parse_indirect_object().unwrap();
+        assert_eq!(obj.as_stream().unwrap().content(bytes), b"ABC");
+    }
+
+    #[test]
     fn stream_truncated_by_length_errors() {
         let bytes = b"1 0 obj\n<< /Length 100 >>\nstream\nbody\nendstream endobj";
         let mut p = Parser::new(bytes);

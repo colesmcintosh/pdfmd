@@ -696,6 +696,27 @@ mod tests {
             compound.contains("[Efficient test-time scaling](https://example.com/p)"),
             "{compound}"
         );
+
+        let mut adjacent = String::from("[ab](https://e.example)[cd](https://e.example)");
+        merge_continued_links(&mut adjacent);
+        assert_eq!(adjacent, "[ab cd](https://e.example)");
+
+        let mut angled =
+            String::from("[docs](<https://example.com/a b>) [more](<https://example.com/a b>)");
+        merge_continued_links(&mut angled);
+        assert_eq!(angled, "[docs more](<https://example.com/a b>)");
+
+        let mut www = String::from("[www.ex.](https://www.ex.com) [com](https://www.ex.com)");
+        merge_continued_links(&mut www);
+        assert_eq!(www, "[www.ex.com](https://www.ex.com)");
+
+        let mut hyphen = String::from("[well-](https://e.example) [known](https://e.example)");
+        merge_continued_links(&mut hyphen);
+        assert_eq!(hyphen, "[wellknown](https://e.example)");
+
+        let mut broken = String::from("see ](not-a-dest");
+        merge_continued_links(&mut broken);
+        assert_eq!(broken, "see ](not-a-dest");
     }
 
     #[test]

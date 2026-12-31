@@ -116,11 +116,13 @@ mod tests {
     #[test]
     fn rejects_empty_malformed_and_inverted_specs() {
         for spec in [
-            "", "  ", ",", "1,", ",1", "1,,2", "abc", "1-2-3", "-3", "1-a",
+            "", "  ", ",", "1,", ",1", "1,,2", "abc", "1-2-3", "1--2", "-3", "1-a",
         ] {
             let err = parse_page_selection(spec, 5).unwrap_err();
             assert!(err.to_string().starts_with("pages:"), "{spec:?} -> {err}");
         }
+        let doubled = parse_page_selection("1--2", 5).unwrap_err().to_string();
+        assert!(doubled.contains("malformed"), "{doubled}");
         let inverted = parse_page_selection("5-3", 5).unwrap_err().to_string();
         assert!(inverted.contains("starts after it ends"), "{inverted}");
         let zero = parse_page_selection("0", 5).unwrap_err().to_string();
