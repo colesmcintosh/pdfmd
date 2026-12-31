@@ -310,6 +310,10 @@ impl<'a> Parser<'a> {
             return Err(PdfError::BadObject("nested too deep".into()));
         }
         self.depth += 1;
+        // PDF arrays have no declared length. Grow from tokens actually
+        // present — never `with_capacity` of an attacker-controlled count.
+        // `/Kids` page trees for large documents are the legitimate outlier,
+        // so there is no separate item cap beside the source slice.
         let mut items = Vec::new();
         let result = loop {
             self.skip_ws_and_comments();
@@ -1013,6 +1017,21 @@ endobj
         let mut p = Parser::new(&input);
         let err = p.parse_object().unwrap_err();
         assert!(err.to_string().contains("nested too deep"));
+    }
+
+    #[test]
+    fn dictionary_cap_on_a_tiny_pdf_does_not_hang() {
+        use crate::pdf::test_pdf::{build_xref_pdf, page_tree_objects};
+        let mut body = format!("%PDF-1.4\n{}4 0 obj <<", page_tree_objects("")).into_bytes();
+        for i in 0..(MAX_DICT_ENTRIES + 1) {
+            body.extend_from_slice(format!(" /K{i} {i}").as_bytes());
+        }
+        body.extend_from_slice(b" >> endobj\n");
+        let bytes = build_xref_pdf(&body);
+        let started = std::time::Instant::now();
+        let doc = crate::pdf::Document::load(&bytes).expect("pages still load");
+        assert_eq!(doc.pages().len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

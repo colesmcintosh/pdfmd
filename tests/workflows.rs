@@ -568,6 +568,60 @@ fn contributing_documents_the_pinning_policy() {
 }
 
 #[test]
+fn python_ci_covers_macos_and_windows_without_renaming_ubuntu_checks() {
+    let path = repo_root().join(".github/workflows/ci.yml");
+    let text = read(&path);
+    let jobs = job_blocks(&text);
+    let python = jobs
+        .iter()
+        .find(|(name, _)| name == "python")
+        .unwrap_or_else(|| panic!("{}: missing python job", path.display()));
+    let test = jobs
+        .iter()
+        .find(|(name, _)| name == "test")
+        .unwrap_or_else(|| panic!("{}: missing test job", path.display()));
+    let body = &python.1;
+
+    assert!(
+        body.contains("runs-on: ${{ matrix.os }}"),
+        "{}: python job must run on matrix.os so macOS/Windows wheels get tested",
+        path.display()
+    );
+
+    let os_matrix = "os: ${{ github.event_name == 'pull_request' && fromJSON('[\"ubuntu-latest\"]') || fromJSON('[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]') }}";
+    assert!(
+        test.1.contains(os_matrix),
+        "{}: test job OS matrix changed; keep the python job in sync",
+        path.display()
+    );
+    assert!(
+        body.contains(os_matrix),
+        "{}: python job must use the same PR vs main OS matrix as the test job",
+        path.display()
+    );
+
+    // Branch protection requires `python (3.11)` and `python (3.13)` on Ubuntu.
+    // Other OS entries must not reuse those names.
+    assert!(
+        body.contains("format('python ({0})', matrix.python)")
+            && body.contains("format('python ({0}, {1})', matrix.python, matrix.os)"),
+        "{}: Ubuntu python checks must stay `python (3.11)` / `python (3.13)`; other OSes need a distinct name",
+        path.display()
+    );
+
+    assert!(
+        body.contains("pdfmd.dll") && body.contains("libpdfmd.dylib"),
+        "{}: wheel build must pass the platform cdylib, not only libpdfmd.so",
+        path.display()
+    );
+    assert!(
+        !body.contains("head -1"),
+        "{}: CLI smoke must not call `head`; it is missing from Windows PowerShell",
+        path.display()
+    );
+}
+
+#[test]
 fn fuzz_workflow_runs_listed_targets_on_a_schedule() {
     let path = repo_root().join(".github/workflows/fuzz.yml");
     let text = read(&path);
@@ -640,9 +694,11 @@ fn required_ci_check_names_are_unchanged() {
         job_display_name(job_body(&jobs, "test")),
         "test (${{ matrix.os }})"
     );
-    assert_eq!(
-        job_display_name(job_body(&jobs, "python")),
-        "python (${{ matrix.python }})"
+    let python_name = job_display_name(job_body(&jobs, "python"));
+    assert!(
+        python_name.contains("format('python ({0})', matrix.python)")
+            && python_name.contains("format('python ({0}, {1})', matrix.python, matrix.os)"),
+        "ubuntu python checks must stay `python (3.11)` / `python (3.13)`; other OSes need a distinct name, got {python_name}"
     );
     let python = job_body(&jobs, "python");
     assert!(

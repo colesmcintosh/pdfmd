@@ -21,6 +21,7 @@ import threading
 import typing
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -479,6 +480,25 @@ class LibraryDiscoveryTests(unittest.TestCase):
         finally:
             del os.environ["PDFMD_LIBRARY"]
 
+    def test_env_override_accepts_native_separators(self) -> None:
+        actual = pdfmd.library_path()
+        os.environ["PDFMD_LIBRARY"] = os.path.normpath(str(actual))
+        try:
+            found = _binding.library_path()
+            self.assertTrue(found.is_file())
+            self.assertEqual(found.resolve(), actual.resolve())
+        finally:
+            del os.environ["PDFMD_LIBRARY"]
+
+    def test_env_override_accepts_forward_slashes(self) -> None:
+        # Windows runners and Git Bash often pass `D:/a/...` mixed paths.
+        actual = pdfmd.library_path()
+        os.environ["PDFMD_LIBRARY"] = str(actual).replace("\\", "/")
+        try:
+            self.assertTrue(_binding.library_path().is_file())
+        finally:
+            del os.environ["PDFMD_LIBRARY"]
+
     def test_missing_library_reports_what_was_tried(self) -> None:
         os.environ["PDFMD_LIBRARY"] = str(FIXTURE.with_name("nope.so"))
         try:
@@ -487,6 +507,49 @@ class LibraryDiscoveryTests(unittest.TestCase):
             self.assertIn("nope.so", str(caught.exception))
         finally:
             del os.environ["PDFMD_LIBRARY"]
+
+    def test_discovered_library_uses_a_platform_filename(self) -> None:
+        self.assertIn(pdfmd.library_path().name, _binding._filenames())
+
+    def test_filenames_match_the_cargo_cdylib(self) -> None:
+        cases = (
+            ("darwin", "posix", ("libpdfmd.dylib",)),
+            ("win32", "nt", ("pdfmd.dll", "libpdfmd.dll")),
+            ("linux", "posix", ("libpdfmd.so",)),
+        )
+        for platform, os_name, expected in cases:
+            with self.subTest(platform=platform):
+                with patch.object(_binding.sys, "platform", platform):
+                    with patch.object(_binding.os, "name", os_name):
+                        self.assertEqual(_binding._filenames(), expected)
+
+    def test_candidates_search_the_package_dir_then_cargo_targets(self) -> None:
+        override = os.environ.pop("PDFMD_LIBRARY", None)
+        try:
+            here = Path(_binding.__file__).resolve().parent
+            crate = here.parents[1]
+            names = _binding._filenames()
+            expected = [
+                root / name
+                for root in (
+                    here,
+                    crate / "target" / "release",
+                    crate / "target" / "debug",
+                )
+                for name in names
+            ]
+            self.assertEqual(_binding._candidates(), expected)
+        finally:
+            if override is not None:
+                os.environ["PDFMD_LIBRARY"] = override
+
+    def test_setup_py_copies_the_preferred_cdylib_name(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "setup.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('return "libpdfmd.dylib"', source)
+        self.assertIn('return "pdfmd.dll"', source)
+        self.assertIn('return "libpdfmd.so"', source)
 
 
 class _FakeResponse:

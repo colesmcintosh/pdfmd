@@ -10,6 +10,11 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Security
+
+- Hostile PDFs can no longer size allocations from declared counts that exceed the bytes actually present. Xref stream `/W` field widths are capped (ISO byte counts, not gigabyte slices), `/Size` and `/Index` must fit in `u32` and a subsection cannot request more rows than the payload holds, image `/Width`/`/Height` are refused before raster decode (65536 per side, 64 megapixels), and a PNG predictor with fewer than one scanline no longer allocates a 128 MiB previous row from `/Columns`. Classic xref subsection counts, object-stream `/N`/`/First`, CMap `beginbfrange`/`begincidrange` spans, CID `/W` ranges, and dictionary entry counts were already bounded; each site now has a hand-built PDF regression test.
+- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
+
 ### Added
 
 - Tagged-PDF `/Figure` `/Alt` (and marked-content `/Alt` property lists) is emitted as Markdown image alt text. `[` / `]` and newlines in that string are escaped so the link stays a single CommonMark image. Missing or empty `/Alt` still produces `![](dir/file)`. A figure that paints several images shares one alt. Untagged PDFs are unchanged.
@@ -30,13 +35,10 @@ covering changes since `v0.4.1`.
   text that also sits inside a tighter annotation.
 - The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
 
-### Security
-
-- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
-
 ### Internal
 
 - CI runs `actionlint` and `zizmor` on pull requests and pushes to `main`. Both are pinned GitHub release binaries with SHA-256 verification. The job is `actionlint`; it is not a required check.
+- CI runs the Python wheel build, install, import, unit tests, `py.typed` check, and CLI smoke on macOS and Windows for `main` pushes and `workflow_dispatch`, matching the Rust test job. Pull requests still use Ubuntu only. Ubuntu check names stay `python (3.11)` and `python (3.13)`.
 - Dependabot watches `cargo` in `/fuzz` (`libfuzzer-sys`) and `pip` in `/python` (the setuptools build-system floor), grouped on the same weekly schedule as Actions. There is no root `cargo` entry: `[dependencies]` is empty. `tests/workflows.rs` fails if those directories drop out of `.github/dependabot.yml`.
 - Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`. ([#116](https://github.com/colesmcintosh/pdfmd/pull/116))
 - Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.

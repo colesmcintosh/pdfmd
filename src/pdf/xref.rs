@@ -6,6 +6,11 @@ use super::parser::Parser;
 use super::syntax::{skip_line_break, skip_spaces};
 use super::PdfError;
 
+/// ISO 32000-1 7.5.8.2: each `/W` entry is a byte count for one field.
+/// Real files use 0..=4. 8 covers any integer that fits in `u64` without
+/// letting a hostile width overflow `cursor + row` or slice gigabytes.
+const MAX_XREF_FIELD_WIDTH: usize = 8;
+
 /// Where an object actually lives. Classic xref entries are `Uncompressed`;
 /// PDF 1.5+ object streams produce `Compressed` entries instead.
 #[derive(Debug, Clone, Copy)]
@@ -244,28 +249,30 @@ pub(super) fn read_xref_stream(
         .and_then(Object::as_array)
         .ok_or_else(|| PdfError::BadXref("xref stream missing /W".into()))?
         .iter()
-        .map(|o| o.as_integer().unwrap_or(0).max(0) as usize)
-        .collect();
+        .map(|o| xref_field_width(o.as_integer().unwrap_or(0)))
+        .collect::<Result<Vec<_>, _>>()?;
     if widths.len() != 3 {
         return Err(PdfError::BadXref(format!(
             "xref stream /W must have 3 entries, got {}",
             widths.len()
         )));
     }
-    let row = widths.iter().sum::<usize>();
+    let row = widths[0] + widths[1] + widths[2];
     if row == 0 {
         return Err(PdfError::BadXref("xref stream row width is zero".into()));
     }
 
-    let size =
+    let size = xref_u32(
         dict.get(b"Size")
             .and_then(Object::as_integer)
-            .ok_or_else(|| PdfError::BadXref("xref stream missing /Size".into()))? as u32;
+            .ok_or_else(|| PdfError::BadXref("xref stream missing /Size".into()))?,
+        "xref stream /Size",
+    )?;
     let index: Vec<u32> = match dict.get(b"Index").and_then(Object::as_array) {
         Some(arr) => arr
             .iter()
-            .map(|o| o.as_integer().unwrap_or(0).max(0) as u32)
-            .collect(),
+            .map(|o| xref_u32(o.as_integer().unwrap_or(0), "xref stream /Index"))
+            .collect::<Result<Vec<_>, _>>()?,
         None => vec![0, size],
     };
 
@@ -276,12 +283,21 @@ pub(super) fn read_xref_stream(
         }
         let first = chunk[0];
         let count = chunk[1];
-        for i in 0..count {
-            if cursor + row > payload.len() {
-                return Err(PdfError::BadXref("xref stream truncated".into()));
+        // Bound the declared subsection by bytes actually present so a
+        // tiny stream cannot request `u32::MAX` rows up front.
+        let remaining = payload.len() - cursor;
+        match (count as u64).checked_mul(row as u64) {
+            Some(need) if need <= remaining as u64 => {}
+            _ => {
+                return Err(PdfError::BadXref(
+                    "xref stream subsection exceeds remaining payload".into(),
+                ));
             }
-            let row_bytes = &payload[cursor..cursor + row];
-            cursor += row;
+        }
+        for i in 0..count {
+            let end = cursor + row;
+            let row_bytes = &payload[cursor..end];
+            cursor = end;
             let t = if widths[0] == 0 {
                 1 // default per spec
             } else {
@@ -322,6 +338,19 @@ pub(super) fn read_xref_stream(
         }
     }
     Ok(dict)
+}
+
+fn xref_u32(n: i64, what: &str) -> Result<u32, PdfError> {
+    u32::try_from(n).map_err(|_| PdfError::BadXref(format!("{what} out of range: {n}")))
+}
+
+fn xref_field_width(n: i64) -> Result<usize, PdfError> {
+    if !(0..=MAX_XREF_FIELD_WIDTH as i64).contains(&n) {
+        return Err(PdfError::BadXref(format!(
+            "xref stream /W field width {n} exceeds {MAX_XREF_FIELD_WIDTH}"
+        )));
+    }
+    Ok(n as usize)
 }
 
 pub(super) fn be_uint(bytes: &[u8]) -> u64 {
@@ -441,6 +470,8 @@ mod tests {
             "xref\n0 1\n0000000000 65535 f \ntrailer 42\nstartxref\n9\n%%EOF\n",
             // Entry rows cut short of the mandated 20 bytes each.
             "xref\n0 5\n0000000000 65535 f \n0000000010 00000 n\nstartxref\n9\n%%EOF\n",
+            // Declared subsection count would allocate ~20 GB of 20-byte rows.
+            "xref\n0 1000000000\ntrailer <</Size 0/Root 1 0 R>>\nstartxref\n9\n%%EOF\n",
             // first + count overflows u32.
             "xref\n4294967295 1\n0000000000 65535 f \ntrailer <</Size 1>>\nstartxref\n9\n%%EOF\n",
         ] {
@@ -516,6 +547,11 @@ mod tests {
             b"1 0 obj <</Type/XRef/W [1 2 1]/Length 4>>\nstream\n\x01\x00\x10\x00\nendstream endobj\n",
             // /W = 4 bytes per row and /Size = 2 needs 8 payload bytes.
             b"1 0 obj <</Type/XRef/Size 2/W [1 2 1]/Length 4>>\nstream\n\x01\x00\x10\x00\nendstream endobj\n",
+            // Hostile /W field widths used to overflow `cursor + row`.
+            b"1 0 obj <</Type/XRef/Size 1/W [9223372036854775807 0 0]/Length 4>>\nstream\nABCD\nendstream endobj\n",
+            b"1 0 obj <</Type/XRef/Size 1/W [9 0 0]/Length 4>>\nstream\nABCD\nendstream endobj\n",
+            // /Size must fit in u32; a negative value used to wrap to u32::MAX.
+            b"1 0 obj <</Type/XRef/Size -1/W [1 2 1]/Length 4>>\nstream\n\x01\x00\x10\x00\nendstream endobj\n",
             // /Index range wraps u32.
             b"1 0 obj <</Type/XRef/Size 1/W [1 2 1]/Index [4294967295 2]/Length 8>>\nstream\n\x00\x00\x00\x00\x00\x00\x00\x00\nendstream endobj\n",
             // Not a stream at all.
@@ -525,6 +561,18 @@ mod tests {
         ] {
             let mut out = BTreeMap::new();
             assert!(read_xref_stream(body, 0, &mut out).is_err());
+        }
+    }
+
+    #[test]
+    fn xref_stream_rejects_size_and_index_that_do_not_fit_u32() {
+        for body in [
+            b"1 0 obj <</Type/XRef/Size 4294967296/W [1 2 1]/Length 4>>\nstream\n\x01\x00\x10\x00\nendstream endobj\n".as_slice(),
+            b"1 0 obj <</Type/XRef/Size 1/W [1 2 1]/Index [0 4294967296]/Length 4>>\nstream\n\x01\x00\x10\x00\nendstream endobj\n",
+        ] {
+            let mut out = BTreeMap::new();
+            let err = read_xref_stream(body, 0, &mut out).unwrap_err();
+            assert!(err.to_string().contains("out of range"), "{err}");
         }
     }
 

@@ -14,6 +14,13 @@ mod png;
 
 use png::{encode_indexed_png, encode_png};
 
+/// Per-side cap on `/Width` and `/Height`. Wider than any page we emit as
+/// PNG, and small enough that unpacking 1-bit samples cannot expand a
+/// declared size into gigabytes.
+const MAX_IMAGE_DIM: usize = 65_536;
+/// 64 megapixels is above a 600 DPI letter page (~33 MP).
+const MAX_IMAGE_PIXELS: usize = 64 * 1024 * 1024;
+
 /// An image extracted from the PDF, ready to be written to disk.
 ///
 /// `filename` is `img-NNN.ext` (`jpg`, `jp2`, or `png`). The caller writes
@@ -95,17 +102,16 @@ pub fn extract_image(doc: &Document<'_>, obj_id: ObjectId) -> Option<(&'static s
         }
     }
 
+    // Refuse declared raster sizes before inflate/unpack so a tiny
+    // FlateDecode payload cannot expand into a gigabyte sample buffer.
+    let _ = image_size(dict)?;
     let pixels = doc.decode_stream(stream).ok()?;
     let png = encode_raster_png(doc, dict, &pixels)?;
     Some(("png", png))
 }
 
 fn encode_raster_png(doc: &Document<'_>, dict: &Dictionary, data: &[u8]) -> Option<Vec<u8>> {
-    let width = image_dim(dict, b"Width", b"W")?;
-    let height = image_dim(dict, b"Height", b"H")?;
-    if width > u32::MAX as usize || height > u32::MAX as usize {
-        return None;
-    }
+    let (width, height) = image_size(dict)?;
 
     if is_image_mask(doc, dict) {
         return encode_image_mask(doc, dict, data, width, height);
@@ -226,12 +232,21 @@ fn encode_indexed(
     Some(encode_png(img.width, img.height, 2, &rgb))
 }
 
+fn image_size(dict: &Dictionary) -> Option<(usize, usize)> {
+    let width = image_dim(dict, b"Width", b"W")?;
+    let height = image_dim(dict, b"Height", b"H")?;
+    let pixels = width.checked_mul(height)?;
+    (pixels <= MAX_IMAGE_PIXELS).then_some((width, height))
+}
+
 fn image_dim(dict: &Dictionary, key: &[u8], short: &[u8]) -> Option<usize> {
     let n = dict
         .get(key)
         .or_else(|| dict.get(short))
         .and_then(Object::as_integer)?;
-    usize::try_from(n).ok().filter(|n| *n > 0)
+    usize::try_from(n)
+        .ok()
+        .filter(|n| *n > 0 && *n <= MAX_IMAGE_DIM)
 }
 
 fn bits_per_component(dict: &Dictionary) -> Option<u8> {
@@ -1092,6 +1107,27 @@ mod tests {
         );
         let doc = load_minimal_doc(&[(7, &obj)]);
         assert!(extract_image(&doc, ObjectId(7, 0)).is_none());
+    }
+
+    #[test]
+    fn extract_image_rejects_declared_size_before_unpack() {
+        // 70_000×1 8-bit gray needs 70_000 packed bytes. Without the dim
+        // cap that would unpack; the cap must refuse before decode.
+        let data = vec![0u8; 70_000];
+        let obj = raw_image(
+            "/Subtype/Image/Width 70000/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8",
+            &data,
+        );
+        let doc = load_minimal_doc(&[(7, &obj)]);
+        assert!(extract_image(&doc, ObjectId(7, 0)).is_none());
+
+        let mut dict = Dictionary::new();
+        dict.insert(b"Width".to_vec(), Object::Integer(10_000));
+        dict.insert(b"Height".to_vec(), Object::Integer(10_000));
+        dict.insert(b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec()));
+        dict.insert(b"BitsPerComponent".to_vec(), Object::Integer(8));
+        // 10_000² = 100 MP, over MAX_IMAGE_PIXELS.
+        assert!(encode_raster_png(&doc, &dict, &[]).is_none());
     }
 
     #[test]

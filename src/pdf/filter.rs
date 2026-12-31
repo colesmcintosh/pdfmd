@@ -171,6 +171,12 @@ fn apply_predictor(data: &[u8], parms: &Dictionary) -> Result<Vec<u8>, PdfError>
     let row_len = ((columns * colors * bpc) + 7) / 8;
     let stride = row_len + 1;
     let rows = data.len() / stride;
+    // `/Columns`×`/Colors`×`/BitsPerComponent` is attacker-controlled.
+    // Zero complete rows used to still allocate `prev_row` at the cap
+    // (~128 MiB) from a few-byte payload.
+    if rows == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(rows * row_len);
     let mut prev_row: Vec<u8> = vec![0u8; row_len];
     for r in 0..rows {
@@ -407,6 +413,19 @@ mod tests {
             .collect();
         let decoded = apply_predictor(&[prev_row, f4].concat(), &parms).unwrap();
         assert_eq!(&decoded[3..6], &next);
+    }
+
+    #[test]
+    fn predictor_short_payload_does_not_allocate_from_columns() {
+        let parms = params(&[
+            (b"Predictor", 12),
+            (b"Columns", 1 << 20),
+            (b"Colors", 32),
+            (b"BitsPerComponent", 32),
+        ]);
+        let started = std::time::Instant::now();
+        assert!(apply_predictor(&[1, 2, 3], &parms).unwrap().is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

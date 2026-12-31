@@ -708,6 +708,24 @@ mod tests {
     }
 
     #[test]
+    fn composite_w_range_caps_pathological_span() {
+        // `[0 2000000000 900]` would otherwise insert two billion HashMap
+        // entries from three numbers. The prefix of the range is kept.
+        let started = std::time::Instant::now();
+        let doc = load_minimal_doc_str(&[
+            (
+                10,
+                "<< /Type /Font /Subtype /Type0 /DescendantFonts [11 0 R] >>",
+            ),
+            (11, "<< /DW 400 /W [0 2000000000 900] >>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(10, 0));
+        let advance = font.advance(&[0, 0]).expect("widths");
+        assert!((advance.width - 0.9).abs() < 1e-4, "{advance:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
     fn composite_w_range_without_a_width_stops_parsing() {
         let doc = load_minimal_doc_str(&[
             (
@@ -926,6 +944,27 @@ mod tests {
         let mut out = String::new();
         font.decode_into(&[0x00, 0x05, 0x00, 0x06], &mut out);
         assert_eq!(out, "AB");
+    }
+
+    #[test]
+    fn oversized_encoding_cidrange_does_not_expand() {
+        let cmap_bytes =
+            b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 begincidrange <0000> <FFFFFFFF> 1 endcidrange\n";
+        let encoding = stream_payload(cmap_bytes);
+        let started = std::time::Instant::now();
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type0/BaseFont/Foo/Encoding 5 0 R/DescendantFonts [6 0 R]>>",
+            ),
+            (5, encoding.as_slice()),
+            (6, b"<< /Type /Font /Subtype /CIDFontType2 >>"),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(&[0x00, 0x01], &mut out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -1153,6 +1192,26 @@ mod tests {
         let pdf = crate::pdf::test_pdf::build_xref_pdf(body);
         let (pages, _) = crate::extract::extract_text(&pdf, false).expect("extract");
         assert_eq!(pages, vec!["中"]);
+    }
+
+    #[test]
+    fn oversized_tounicode_bfrange_does_not_expand() {
+        let payload = b"1 beginbfrange <0000> <FFFFFFFF> <0041> endbfrange\n";
+        let to_unicode = stream_payload(payload);
+        let started = std::time::Instant::now();
+        let doc = crate::pdf::test_pdf::load_minimal_doc(&[
+            (
+                4,
+                b"<</Type/Font/Subtype/Type1/BaseFont/Helv/Encoding/WinAnsiEncoding/ToUnicode 5 0 R>>",
+            ),
+            (5, &to_unicode),
+        ]);
+        let font = PdfFont::from_object(&doc, ObjectId(4, 0));
+        let mut out = String::new();
+        font.decode_into(b"A", &mut out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // The 32-bit span is skipped; WinAnsi still maps 'A'.
+        assert_eq!(out, "A");
     }
 
     #[test]
