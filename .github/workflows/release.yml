@@ -84,6 +84,10 @@ jobs:
             target: aarch64-unknown-linux-musl
           - os: macos-latest
             target: aarch64-apple-darwin
+          # macos-latest is Apple Silicon. x86_64-apple-darwin is a
+          # cross-compile with the universal SDK; the packager smoke
+          # test runs that binary under Rosetta 2. Do not move this
+          # row to macos-13: those Intel runners are gone.
           - os: macos-latest
             target: x86_64-apple-darwin
           - os: windows-latest
