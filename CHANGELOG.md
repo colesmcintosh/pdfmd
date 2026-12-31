@@ -37,6 +37,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- CI runs `actionlint` and `zizmor` on pull requests and pushes to `main`. Both are pinned GitHub release binaries with SHA-256 verification. The job is `actionlint`; it is not a required check.
 - CI runs the Python wheel build, install, import, unit tests, `py.typed` check, and CLI smoke on macOS and Windows for `main` pushes and `workflow_dispatch`, matching the Rust test job. Pull requests still use Ubuntu only. Ubuntu check names stay `python (3.11)` and `python (3.13)`.
 - Dependabot watches `cargo` in `/fuzz` (`libfuzzer-sys`) and `pip` in `/python` (the setuptools build-system floor), grouped on the same weekly schedule as Actions. There is no root `cargo` entry: `[dependencies]` is empty. `tests/workflows.rs` fails if those directories drop out of `.github/dependabot.yml`.
 - Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`. ([#116](https://github.com/colesmcintosh/pdfmd/pull/116))

@@ -99,7 +99,7 @@ fn top_level_permissions(text: &str) -> Option<Vec<String>> {
                 if !next.starts_with(' ') && !next.starts_with('\t') {
                     break;
                 }
-                entries.push(next.trim().to_string());
+                entries.push(permission_entry(next));
             }
             return Some(entries);
         }
@@ -149,6 +149,38 @@ fn job_blocks(text: &str) -> Vec<(String, String)> {
     jobs
 }
 
+fn job_permission_entries(job_body: &str) -> Option<Vec<String>> {
+    let mut lines = job_body.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == "permissions:" && line.starts_with("    ") {
+            let mut entries = Vec::new();
+            for next in lines {
+                if next.trim().is_empty() || next.trim_start().starts_with('#') {
+                    continue;
+                }
+                if next.starts_with("    ") && !next.starts_with("      ") {
+                    break;
+                }
+                if !next.starts_with(' ') {
+                    break;
+                }
+                entries.push(permission_entry(next));
+            }
+            return Some(entries);
+        }
+    }
+    None
+}
+
+fn permission_entry(line: &str) -> String {
+    line.trim()
+        .split(" # ")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string()
+}
+
 fn ci_jobs() -> Vec<(String, String)> {
     job_blocks(&read(&repo_root().join(".github/workflows/ci.yml")))
 }
@@ -181,27 +213,20 @@ fn env_value(job_body: &str, key: &str) -> String {
     panic!("job body has no `{key}`");
 }
 
-fn job_permission_entries(job_body: &str) -> Option<Vec<String>> {
-    let mut lines = job_body.lines();
-    while let Some(line) = lines.next() {
-        if line.trim() == "permissions:" && line.starts_with("    ") {
-            let mut entries = Vec::new();
-            for next in lines {
-                if next.trim().is_empty() || next.trim_start().starts_with('#') {
-                    continue;
-                }
-                if next.starts_with("    ") && !next.starts_with("      ") {
-                    break;
-                }
-                if !next.starts_with(' ') {
-                    break;
-                }
-                entries.push(next.trim().to_string());
-            }
-            return Some(entries);
-        }
-    }
-    None
+fn pinned_release_version(job_body: &str, key: &str) -> String {
+    let version = env_value(job_body, key);
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        panic!("{key} must be X.Y.Z, got {version}");
+    };
+    assert!(
+        parts.next().is_none()
+            && [major, minor, patch]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        "{key} must be X.Y.Z, got {version}"
+    );
+    version
 }
 
 struct DependabotUpdate {
@@ -396,6 +421,11 @@ fn release_publish_job_stays_read_only() {
         "{}: release job needs `contents: write` to upload archives",
         path.display()
     );
+    assert!(
+        text.contains("zizmor: ignore[use-trusted-publishing]"),
+        "{}: cargo publish keeps CARGO_REGISTRY_TOKEN and must document that for zizmor",
+        path.display()
+    );
 }
 
 #[test]
@@ -431,7 +461,8 @@ updates:
 fn dependabot_covers_actions_fuzz_and_python() {
     let root = repo_root();
     let path = root.join(".github/dependabot.yml");
-    let updates = dependabot_updates(&read(&path));
+    let text = read(&path);
+    let updates = dependabot_updates(&text);
     assert!(
         !updates.is_empty(),
         "{}: expected at least one Dependabot update entry",
@@ -511,6 +542,11 @@ fn dependabot_covers_actions_fuzz_and_python() {
             .iter()
             .all(|u| !(u.ecosystem == "cargo" && u.directory == "/")),
         "{}: root cargo is not useful — `[dependencies]` is empty",
+        path.display()
+    );
+    assert!(
+        text.contains("cooldown:") && text.contains("default-days: 7"),
+        "{}: github-actions updates need a Dependabot cooldown of at least 7 days",
         path.display()
     );
 }
@@ -683,6 +719,105 @@ fn ci_jobs_have_timeouts() {
 }
 
 #[test]
+fn checkouts_do_not_persist_credentials() {
+    for path in workflow_files() {
+        let text = read(&path);
+        let checkouts = text
+            .lines()
+            .filter(|line| uses_spec(line).is_some_and(|spec| spec.contains("actions/checkout@")))
+            .count();
+        let persist = text
+            .lines()
+            .filter(|line| line.trim() == "persist-credentials: false")
+            .count();
+        assert_eq!(
+            checkouts, persist,
+            "{}: every actions/checkout must set persist-credentials: false ({} checkouts, {} pins)",
+            path.display(),
+            checkouts,
+            persist
+        );
+        assert!(
+            checkouts > 0,
+            "{}: expected at least one actions/checkout",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn actionlint_job_is_pinned_advisory_and_always_runs() {
+    let jobs = ci_jobs();
+    let body = job_body(&jobs, "actionlint");
+    assert_eq!(job_display_name(body), "actionlint");
+    assert!(
+        body.lines()
+            .any(|line| line.trim() == "runs-on: ubuntu-latest"),
+        "actionlint must stay on ubuntu-latest"
+    );
+    assert!(
+        body.lines().any(|line| line.trim() == "timeout-minutes: 5"),
+        "actionlint needs a short timeout"
+    );
+    assert!(
+        !body.lines().any(|line| line.trim().starts_with("if:")),
+        "actionlint must run on pull_request and push to main, not behind an if:"
+    );
+
+    let actionlint_version = pinned_release_version(body, "ACTIONLINT_VERSION");
+    let zizmor_version = pinned_release_version(body, "ZIZMOR_VERSION");
+    let actionlint_sha = env_value(body, "ACTIONLINT_SHA256");
+    let zizmor_sha = env_value(body, "ZIZMOR_SHA256");
+    assert!(
+        is_sha256_digest(&actionlint_sha),
+        "ACTIONLINT_SHA256 must be a 64-char hex digest, got {actionlint_sha}"
+    );
+    assert!(
+        is_sha256_digest(&zizmor_sha),
+        "ZIZMOR_SHA256 must be a 64-char hex digest, got {zizmor_sha}"
+    );
+    assert!(
+        body.contains("sha256sum -c"),
+        "actionlint must verify the prebuilt archive checksums"
+    );
+    assert!(
+        body.contains("releases/download/v${ACTIONLINT_VERSION}/")
+            && body.contains("releases/download/v${ZIZMOR_VERSION}/"),
+        "actionlint must download versioned GitHub releases, not latest"
+    );
+    assert!(
+        !body.contains("/latest/"),
+        "actionlint must not float on the latest GitHub release"
+    );
+    assert!(
+        body.contains("actionlint -color") && body.contains("zizmor --no-progress ."),
+        "actionlint must run both actionlint and zizmor on the repo"
+    );
+    assert!(
+        body.contains(&format!("actionlint_{actionlint_version}_linux_amd64.tar.gz"))
+            && body.contains("zizmor-x86_64-unknown-linux-gnu.tar.gz"),
+        "actionlint must install the linux amd64 release archives for {actionlint_version} / {zizmor_version}"
+    );
+
+    let mut uses = Vec::new();
+    for line in body.lines() {
+        if let Some(spec) = uses_spec(line) {
+            uses.push(spec.to_string());
+        }
+    }
+    assert_eq!(
+        uses.len(),
+        1,
+        "actionlint should only check out the repo, got {uses:?}"
+    );
+    assert!(
+        uses[0].starts_with("actions/checkout@"),
+        "actionlint must not add a third-party install action, got {}",
+        uses[0]
+    );
+}
+
+#[test]
 fn semver_checks_job_is_pinned_advisory_and_pr_only() {
     let jobs = ci_jobs();
     let body = job_body(&jobs, "semver-checks");
@@ -693,19 +828,7 @@ fn semver_checks_job_is_pinned_advisory_and_pr_only() {
         "semver-checks must run only on pull_request"
     );
 
-    let version = env_value(body, "CARGO_SEMVER_CHECKS_VERSION");
-    let mut parts = version.split('.');
-    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
-        panic!("CARGO_SEMVER_CHECKS_VERSION must be X.Y.Z, got {version}");
-    };
-    assert!(
-        parts.next().is_none()
-            && [major, minor, patch]
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
-        "CARGO_SEMVER_CHECKS_VERSION must be X.Y.Z, got {version}"
-    );
-
+    let version = pinned_release_version(body, "CARGO_SEMVER_CHECKS_VERSION");
     let sha = env_value(body, "CARGO_SEMVER_CHECKS_SHA256");
     assert!(
         is_sha256_digest(&sha),
@@ -731,6 +854,10 @@ fn semver_checks_job_is_pinned_advisory_and_pr_only() {
         !body.contains("--release-type") && !body.contains("--baseline-"),
         "semver-checks must compare to crates.io from Cargo.toml, not a forced baseline"
     );
+    assert!(
+        body.contains(&format!("v{version}/")) || body.contains("v${CARGO_SEMVER_CHECKS_VERSION}/"),
+        "semver-checks must pin cargo-semver-checks {version}"
+    );
 
     let mut uses = Vec::new();
     for line in body.lines() {
@@ -747,6 +874,30 @@ fn semver_checks_job_is_pinned_advisory_and_pr_only() {
         uses[0].starts_with("actions/checkout@"),
         "semver-checks must not add a third-party install action, got {}",
         uses[0]
+    );
+}
+
+#[test]
+fn contributing_documents_actionlint_and_zizmor() {
+    let path = repo_root().join("CONTRIBUTING.md");
+    let text = read(&path);
+    assert!(
+        text.contains("actionlint") && text.contains("zizmor"),
+        "{}: document the actionlint and zizmor job",
+        path.display()
+    );
+    assert!(
+        text.contains("ACTIONLINT_VERSION") && text.contains("ZIZMOR_VERSION"),
+        "{}: document the pinned actionlint and zizmor version env vars",
+        path.display()
+    );
+    assert!(
+        text.contains("lint")
+            && text.contains("test (ubuntu-latest)")
+            && text.contains("python (3.11)")
+            && text.contains("python (3.13)"),
+        "{}: keep the required check names in the actionlint docs",
+        path.display()
     );
 }
 
@@ -894,12 +1045,24 @@ fn ci_packages_cli_archives_for_windows_and_linux() {
         "{}: package-cli must run the packager for Windows and one Linux target",
         path.display()
     );
+    assert!(
+        job.1.contains("TARGET: ${{ matrix.target }}")
+            && job.1.contains("package-cli.sh \"$TARGET\""),
+        "{}: package-cli must pass the matrix target through env, not a run: interpolation",
+        path.display()
+    );
 }
 
 #[test]
 fn release_cross_compiles_intel_macos_on_macos_latest() {
     let path = repo_root().join(".github/workflows/release.yml");
     let text = read(&path);
+    assert!(
+        text.contains("TARGET: ${{ matrix.target }}")
+            && text.contains("package-cli.sh \"$TARGET\""),
+        "{}: binaries must pass the matrix target through env, not a run: interpolation",
+        path.display()
+    );
     assert!(
         text.contains("- os: macos-latest\n            target: x86_64-apple-darwin")
             || text.contains("- os: macos-latest\r\n            target: x86_64-apple-darwin"),
