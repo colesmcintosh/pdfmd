@@ -193,6 +193,41 @@ jobs:
           pdfmd tests/fixtures/sample.pdf -o "$RUNNER_TEMP/out.md"
           head -1 "$RUNNER_TEMP/out.md"
 
+  # Public Rust API vs the latest crates.io pdfmd. Advisory: required
+  # checks stay `lint`, `test (ubuntu-latest)`, `python (3.11)`, and
+  # `python (3.13)`. PRs only — a main run would repeat the same
+  # registry comparison, and a skipped job cannot become a required
+  # check by accident. Default features only, so `fuzzing` stays off.
+  semver-checks:
+    name: semver-checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # rustdoc JSON is unstable; inheriting -D warnings fails the probe.
+      RUSTDOCFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install cargo-semver-checks
+        env:
+          CARGO_SEMVER_CHECKS_VERSION: "0.52.0"
+          CARGO_SEMVER_CHECKS_SHA256: "3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b"
+        run: |
+          set -euo pipefail
+          archive="cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${CARGO_SEMVER_CHECKS_VERSION}/${archive}"
+          echo "${CARGO_SEMVER_CHECKS_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" cargo-semver-checks
+          install -Dm755 cargo-semver-checks "${HOME}/.cargo/bin/cargo-semver-checks"
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+      - name: public API vs crates.io
+        run: |
+          cargo semver-checks --version
+          cargo semver-checks --default-features
+
   # The v0.6.0 tag built the Windows CLI and then failed while listing
   # the zip. Run the packager on the two hosts that catch that class of
   # bug (windows-latest zip tools, ubuntu musl + tar). Skip on PRs that

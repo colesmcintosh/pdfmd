@@ -28,6 +28,9 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- Pull requests run `cargo-semver-checks` against the latest crates.io
+  version. The job is advisory (`semver-checks`) and does not rename the
+  required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
 - The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
   FlateDecode inflater (including the decompressed-size cap), the object /
   xref / repair parsers, and the content-stream tokenizer. Entry points stay
