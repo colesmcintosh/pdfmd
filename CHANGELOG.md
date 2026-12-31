@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
