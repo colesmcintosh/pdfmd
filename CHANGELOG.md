@@ -12,6 +12,7 @@ covering changes since `v0.4.1`.
 
 ### Fixed
 
+- Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
 - Table cells that contain citations such as `[1]` no longer hang while
   escaping Markdown. `escape_cell` used to treat a non-link `[` as a
   zero-length skip and spin forever on academic PDFs with numbered
@@ -24,6 +25,10 @@ covering changes since `v0.4.1`.
 ### Internal
 
 - Dependabot watches `cargo` in `/fuzz` (`libfuzzer-sys`) and `pip` in `/python` (the setuptools build-system floor), grouped on the same weekly schedule as Actions. There is no root `cargo` entry: `[dependencies]` is empty. `tests/workflows.rs` fails if those directories drop out of `.github/dependabot.yml`.
+- The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
+  FlateDecode inflater (including the decompressed-size cap), the object /
+  xref / repair parsers, and the content-stream tokenizer. Entry points stay
+  behind the default-off `fuzzing` feature.
 - CI runs `package-cli.sh` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl` on pull requests that touch `.github/scripts/**`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Cargo.toml`, or `src/bin/**`, and on every push to `main`.
 - `x86_64-apple-darwin` stays a cross-compile on `macos-latest` (Apple Silicon, universal SDK, Rosetta 2 for the packager smoke test). GitHub has retired the Intel `macos-13` runners.
 
