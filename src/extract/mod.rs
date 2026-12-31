@@ -14,6 +14,7 @@ mod image;
 pub(crate) mod layout;
 mod links;
 mod orient;
+mod outline;
 mod parser;
 mod sfnt;
 pub(crate) mod structure;
@@ -22,6 +23,7 @@ use orient::{normalize_rotate, PageGeom};
 
 pub(crate) use content::IMAGE_MARK;
 pub use layout::PageLayout;
+pub(crate) use outline::OutlineHeadings;
 pub(crate) use structure::RoleMap;
 
 /// Parsers the cargo-fuzz crate calls directly. Compiled only with the
@@ -95,17 +97,18 @@ struct PreparedForms<'a, 'fonts> {
     images: &'a ImageFilenames<'a>,
 }
 
-/// Layouts, original 0-based page indices, images, roles, and total page count.
+/// Layouts, original 0-based page indices, images, roles, outline, and total page count.
 pub(crate) struct ExtractedDocument {
     pub(crate) layouts: Vec<PageLayout>,
     pub(crate) page_indices: Vec<usize>,
     pub(crate) images: Vec<ExtractedImage>,
     pub(crate) roles: RoleMap,
+    pub(crate) outline: OutlineHeadings,
     pub(crate) page_count: usize,
 }
 
-/// Extract positioned page layouts plus the tagged-PDF role map used by
-/// layout-aware markdown formatting.
+/// Extract positioned page layouts plus the tagged-PDF role map and
+/// document outline used by layout-aware markdown formatting.
 pub(crate) fn extract_document(
     pdf_bytes: &[u8],
     extract_images: bool,
@@ -236,12 +239,19 @@ fn extract_document_inner(
             )
         });
     let roles = structure::role_map(&doc);
+    // Tagged heading roles already own hierarchy; skip the outline walk.
+    let outline = if structure::has_heading_roles(&roles) {
+        OutlineHeadings::default()
+    } else {
+        outline::parse(&doc)
+    };
 
     Ok(ExtractedDocument {
         layouts: page_layouts,
         page_indices,
         images,
         roles,
+        outline,
         page_count,
     })
 }

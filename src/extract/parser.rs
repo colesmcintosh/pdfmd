@@ -416,7 +416,7 @@ fn parse_pdf_string(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
 }
 
 /// PDF text string: UTF-16BE with BOM, otherwise PDFDocEncoding.
-fn decode_pdf_text_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_pdf_text_string(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)

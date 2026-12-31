@@ -23,6 +23,11 @@ pub enum Role {
 
 pub type RoleMap = HashMap<(usize, u32), Role>;
 
+/// True when the structure tree mapped at least one heading role.
+pub fn has_heading_roles(roles: &RoleMap) -> bool {
+    roles.values().any(|r| matches!(r, Role::Heading(_)))
+}
+
 /// Walk `/StructTreeRoot` and map marked-content IDs to their nearest role.
 pub fn role_map(doc: &Document<'_>) -> RoleMap {
     let mut out = RoleMap::new();
@@ -244,7 +249,9 @@ mod tests {
 ";
         let bytes = build_xref_pdf(pdf);
         let doc = Document::load(&bytes).unwrap();
-        assert!(role_map(&doc).is_empty());
+        let map = role_map(&doc);
+        assert!(map.is_empty());
+        assert!(!has_heading_roles(&map));
     }
 
     #[test]
@@ -264,6 +271,7 @@ mod tests {
         let map = role_map(&doc);
         assert_eq!(map.get(&(0, 0)), Some(&Role::Heading(1)));
         assert_eq!(map.get(&(0, 2)), Some(&Role::Td));
+        assert!(has_heading_roles(&map));
     }
 
     #[test]

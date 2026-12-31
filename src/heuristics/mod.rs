@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::extract::layout::{PageLayout, PathRect, Span, SpanKind};
 use crate::extract::structure::{Role, RoleMap};
-use crate::extract::IMAGE_MARK;
+use crate::extract::{OutlineHeadings, IMAGE_MARK};
 
 use lines::{
     format_list_item, heading_level, is_all_caps_heading, is_bullet_item, is_numbered_heading,
@@ -28,22 +28,32 @@ use escape::{escape_inline, escape_paragraph};
 pub fn format_page(raw: &str) -> String {
     let layout = layout_from_raw(raw);
     let compounds = collect_hyphen_compounds(std::slice::from_ref(&layout));
-    format_page_layout(&layout, 0, &HashMap::new(), &[], &[], &compounds)
+    format_page_layout(
+        &layout,
+        0,
+        &HashMap::new(),
+        &OutlineHeadings::default(),
+        &[],
+        &[],
+        &compounds,
+    )
 }
 
 /// Format each page from positioned spans. Empty pages stay empty strings.
 #[cfg(test)]
 pub fn format_pages(pages: &[PageLayout], roles: &RoleMap) -> Vec<String> {
-    format_pages_with_indices(pages, roles, None)
+    format_pages_with_indices(pages, roles, None, &OutlineHeadings::default())
 }
 
 /// Like [`format_pages`], but `page_indices` names the original 0-based
 /// document page for each layout so tagged-PDF roles still resolve after a
-/// page selection dropped the others.
+/// page selection dropped the others. `outline` supplies bookmark heading
+/// levels when the structure tree has no heading roles.
 pub fn format_pages_with_indices(
     pages: &[PageLayout],
     roles: &RoleMap,
     page_indices: Option<&[usize]>,
+    outline: &OutlineHeadings,
 ) -> Vec<String> {
     let (headers, footers) = running_margins(pages);
     // Unwrapped `foo-bar` anywhere in the document is evidence that a
@@ -56,12 +66,28 @@ pub fn format_pages_with_indices(
             .iter()
             .enumerate()
             .map(|(i, page)| {
-                format_page_layout(page, original(i), roles, &headers, &footers, &compounds)
+                format_page_layout(
+                    page,
+                    original(i),
+                    roles,
+                    outline,
+                    &headers,
+                    &footers,
+                    &compounds,
+                )
             })
             .collect();
     }
     crate::util::parallel_map(pages, |i, page| {
-        format_page_layout(page, original(i), roles, &headers, &footers, &compounds)
+        format_page_layout(
+            page,
+            original(i),
+            roles,
+            outline,
+            &headers,
+            &footers,
+            &compounds,
+        )
     })
 }
 
@@ -104,6 +130,7 @@ fn format_page_layout(
     page: &PageLayout,
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     headers: &[String],
     footers: &[String],
     compounds: &HashSet<String>,
@@ -170,7 +197,9 @@ fn format_page_layout(
         };
         let band_gaps: &[f32] = if band.split { &gaps } else { &[] };
         for col_spans in columns::split_columns(&band.spans, band_gaps) {
-            let md = format_column(&col_spans, &rects, page_idx, roles, median, compounds);
+            let md = format_column(
+                &col_spans, &rects, page_idx, roles, outline, median, compounds,
+            );
             if !md.is_empty() {
                 parts.push(md);
             }
@@ -203,6 +232,7 @@ fn format_column(
     rects: &[crate::extract::layout::PathRect],
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     median: f32,
     compounds: &HashSet<String>,
 ) -> String {
@@ -235,7 +265,8 @@ fn format_column(
                     let (above, rest): (Vec<&Span>, Vec<&Span>) =
                         outside.into_iter().partition(|s| s.y > bbox[3]);
                     if !above.is_empty() {
-                        let md = format_column_text(&above, page_idx, roles, median, compounds);
+                        let md =
+                            format_column_text(&above, page_idx, roles, outline, median, compounds);
                         if !md.is_empty() {
                             parts.push(md);
                         }
@@ -244,7 +275,8 @@ fn format_column(
                     outside = rest;
                 }
                 if !outside.is_empty() {
-                    let md = format_column_text(&outside, page_idx, roles, median, compounds);
+                    let md =
+                        format_column_text(&outside, page_idx, roles, outline, median, compounds);
                     if !md.is_empty() {
                         parts.push(md);
                     }
@@ -253,13 +285,14 @@ fn format_column(
             }
         }
     }
-    format_column_text(spans, page_idx, roles, median, compounds)
+    format_column_text(spans, page_idx, roles, outline, median, compounds)
 }
 
 fn format_column_text(
     spans: &[&Span],
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     median: f32,
     compounds: &HashSet<String>,
 ) -> String {
@@ -322,7 +355,14 @@ fn format_column_text(
             }
             i += 1;
         }
-        let block = format_line_block(&lines[start..i], page_idx, roles, median, compounds);
+        let block = format_line_block(
+            &lines[start..i],
+            page_idx,
+            roles,
+            outline,
+            median,
+            compounds,
+        );
         if !block.is_empty() {
             out.push(block);
         }
@@ -334,6 +374,7 @@ fn format_line_block(
     lines: &[VLine<'_>],
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     median: f32,
     compounds: &HashSet<String>,
 ) -> String {
@@ -374,7 +415,9 @@ fn format_line_block(
         return format!("```\n{body}\n```");
     }
     if lines.len() == 1 {
-        if let Some(level) = heading_for_line(&lines[0], &first_plain, page_idx, roles, median) {
+        if let Some(level) =
+            heading_for_line(&lines[0], &first_plain, page_idx, roles, outline, median)
+        {
             return format!(
                 "{} {}",
                 "#".repeat(level),
@@ -385,7 +428,8 @@ fn format_line_block(
     }
     if (2..=3).contains(&lines.len()) {
         let joined = join_plain_lines(lines, compounds);
-        if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, median) {
+        if let Some(level) = wrapped_heading_level(lines, &joined, page_idx, roles, outline, median)
+        {
             let body = if lines.iter().any(|l| {
                 let styled = style_line(l);
                 styled.contains("<sub>")
@@ -552,6 +596,7 @@ fn wrapped_heading_level(
     joined: &str,
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     median: f32,
 ) -> Option<usize> {
     if joined.len() > 120 || joined.ends_with('.') || joined.ends_with(',') || is_bold_label(joined)
@@ -560,6 +605,9 @@ fn wrapped_heading_level(
     }
     if let Some(Role::Heading(n)) = line_role(&lines[0], page_idx, roles) {
         return Some((n as usize).clamp(1, 6));
+    }
+    if let Some(level) = outline.level_for(page_idx, joined) {
+        return Some(level.clamp(1, 6));
     }
     let size = text_size(&lines[0]);
     if median > 0.1 && lines.iter().all(|l| text_size(l) >= median * 1.4) {
@@ -609,10 +657,14 @@ fn heading_for_line(
     line: &str,
     page_idx: usize,
     roles: &RoleMap,
+    outline: &OutlineHeadings,
     median: f32,
 ) -> Option<usize> {
     if let Some(Role::Heading(n)) = line_role(vline, page_idx, roles) {
         return Some((n as usize).clamp(1, 6));
+    }
+    if let Some(level) = outline.level_for(page_idx, line) {
+        return Some(level.clamp(1, 6));
     }
     let size = vline
         .spans
@@ -1561,6 +1613,49 @@ mod tests {
     }
 
     #[test]
+    fn outline_title_sets_heading_level() {
+        let page = PageLayout {
+            text: String::new(),
+            spans: vec![
+                sp("Background", 50.0, 700.0, 12.0),
+                sp(
+                    "This is a paragraph of body text that should remain a paragraph.",
+                    50.0,
+                    660.0,
+                    12.0,
+                ),
+            ],
+            rects: Vec::new(),
+        };
+        let outline = OutlineHeadings::from_titles(&[(Some(0), "Background", 1)]);
+        let md = format_pages_with_indices(&[page], &HashMap::new(), None, &outline);
+        assert!(md[0].starts_with("# Background"), "{}", md[0]);
+        assert!(
+            md[0].contains("This is a paragraph of body text that should remain a paragraph."),
+            "{}",
+            md[0]
+        );
+    }
+
+    #[test]
+    fn outline_dest_page_does_not_match_other_pages() {
+        let page = |text: &str| PageLayout {
+            text: String::new(),
+            spans: vec![sp(text, 50.0, 700.0, 12.0)],
+            rects: Vec::new(),
+        };
+        let outline = OutlineHeadings::from_titles(&[(Some(0), "Background", 2)]);
+        let md = format_pages_with_indices(
+            &[page("Background"), page("Background")],
+            &HashMap::new(),
+            None,
+            &outline,
+        );
+        assert_eq!(md[0], "## Background");
+        assert_eq!(md[1], "Background");
+    }
+
+    #[test]
     fn format_pages_with_indices_uses_original_page_for_roles() {
         let mut span = sp("Tagged", 50.0, 700.0, 12.0);
         span.mcid = Some(1);
@@ -1571,7 +1666,12 @@ mod tests {
         };
         let mut roles = RoleMap::new();
         roles.insert((4, 1), Role::Heading(2));
-        let md = format_pages_with_indices(std::slice::from_ref(&page), &roles, Some(&[4]));
+        let md = format_pages_with_indices(
+            std::slice::from_ref(&page),
+            &roles,
+            Some(&[4]),
+            &OutlineHeadings::default(),
+        );
         assert_eq!(md[0], "## Tagged");
         let missed = format_pages(&[page], &roles);
         assert_eq!(missed[0], "Tagged");

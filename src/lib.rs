@@ -235,6 +235,7 @@ pub fn convert_pdf_to_markdown(pdf_bytes: &[u8], opts: &ConvertOptions) -> Resul
         &extracted.layouts,
         &extracted.roles,
         Some(&extracted.page_indices),
+        &extracted.outline,
     )
     .into_iter()
     .enumerate()

@@ -342,7 +342,8 @@ impl<'a> Document<'a> {
         &self.pages
     }
 
-    /// Catalog dictionary (`/Type /Catalog`), used to reach `/StructTreeRoot`.
+    /// Catalog dictionary (`/Type /Catalog`), used to reach `/StructTreeRoot`
+    /// and `/Outlines`.
     pub fn catalog(&self) -> Option<&Dictionary> {
         let mut fallback = None;
         for obj in self.objects.values() {

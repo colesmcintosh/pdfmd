@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Untagged PDFs recover heading levels from the document outline (`/Outlines` bookmarks) when a page line matches an outline title (normalized whitespace and case). The outline is parsed once per document, with bounds on depth and item count, and is cycle-safe. Destination pages are resolved when cheap (`/Dest` arrays, `/GoTo` actions, catalog `/Dests`, and the `/Names` `/Dests` name tree). Tagged PDFs that already expose structure-tree heading roles are unchanged.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
