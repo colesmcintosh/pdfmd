@@ -208,3 +208,65 @@ jobs:
         run: |
           pdfmd tests/fixtures/sample.pdf -o "$PDFMD_OUT"
           python -c "import os; from pathlib import Path; print(Path(os.environ['PDFMD_OUT']).read_text(encoding='utf-8').splitlines()[0])"
+
+  # The v0.6.0 tag built the Windows CLI and then failed while listing
+  # the zip. Run the packager on the two hosts that catch that class of
+  # bug (windows-latest zip tools, ubuntu musl + tar). Skip on PRs that
+  # do not touch packaging so lint/test/msrv stay the fast merge gate.
+  package-cli-gate:
+    name: package-cli gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -E -q \
+            '^(\.github/scripts/|\.github/workflows/release\.yml$|\.github/workflows/ci\.yml$|Cargo\.toml$|src/bin/)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  package-cli:
+    name: package-cli (${{ matrix.target }})
+    needs: package-cli-gate
+    if: needs.package-cli-gate.outputs.run == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: package
+        run: bash .github/scripts/package-cli.sh "${{ matrix.target }}"

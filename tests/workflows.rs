@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -373,5 +374,149 @@ fn python_ci_covers_macos_and_windows_without_renaming_ubuntu_checks() {
         !body.contains("head -1"),
         "{}: CLI smoke must not call `head`; it is missing from Windows PowerShell",
         path.display()
+    );
+}
+
+#[test]
+fn package_cli_lists_zip_without_gnu_tar() {
+    let path = repo_root().join(".github/scripts/package-cli.sh");
+    let text = read(&path);
+    assert!(
+        !text.contains("listing=$(tar -tf \"$dest\")"),
+        "{}: Git Bash GNU tar cannot list a zip; that fallback failed the v0.6.0 Windows release job",
+        path.display()
+    );
+    assert!(
+        text.contains("7z l -bd -slt") || text.contains("7z l -slt"),
+        "{}: zip listing must use `7z l -slt` on windows-latest",
+        path.display()
+    );
+    assert!(
+        text.contains("/c/Windows/System32/tar.exe"),
+        "{}: zip listing must fall back to Windows bsdtar",
+        path.display()
+    );
+    assert!(
+        text.contains("System.IO.Compression"),
+        "{}: zip listing must fall back to PowerShell ZipFile",
+        path.display()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_cli_list_zip_members_returns_the_inner_name() {
+    let script = repo_root().join(".github/scripts/package-cli.sh");
+    let dir = std::env::temp_dir().join(format!("pdfmd-zip-list-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let inner = dir.join("pdfmd.exe");
+    let zip_path = dir.join("pdfmd-x86_64-pc-windows-msvc.zip");
+    fs::write(&inner, b"fake").unwrap();
+
+    let python = ["python3", "python"]
+        .into_iter()
+        .find(|name| {
+            Command::new(name)
+                .args(["-c", "import zipfile"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+        .expect("python with zipfile is required to build a test zip");
+
+    let status = Command::new(python)
+        .args([
+            "-c",
+            "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w'); z.write(sys.argv[2], arcname=sys.argv[3]); z.close()",
+            zip_path.to_str().unwrap(),
+            inner.to_str().unwrap(),
+            "pdfmd.exe",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "failed to write test zip");
+
+    let output = Command::new("bash")
+        .args([
+            "-c",
+            "source \"$1\"; list_zip_members \"$2\"",
+            "package-cli-test",
+            script.to_str().unwrap(),
+            zip_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "list_zip_members failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listing = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+    assert_eq!(
+        listing.trim(),
+        "pdfmd.exe",
+        "zip listing should be the inner name, got {listing:?}"
+    );
+}
+
+#[test]
+fn ci_packages_cli_archives_for_windows_and_linux() {
+    let path = repo_root().join(".github/workflows/ci.yml");
+    let text = read(&path);
+    let jobs = job_blocks(&text);
+
+    let gate = jobs
+        .iter()
+        .find(|(name, _)| name == "package-cli-gate")
+        .unwrap_or_else(|| panic!("{}: missing package-cli-gate job", path.display()));
+    assert!(
+        gate.1.contains(r"\.github/scripts/")
+            && gate.1.contains(r"release\.yml")
+            && gate.1.contains(r"Cargo\.toml")
+            && gate.1.contains("src/bin"),
+        "{}: package-cli-gate must watch the packaging paths",
+        path.display()
+    );
+
+    let job = jobs
+        .iter()
+        .find(|(name, _)| name == "package-cli")
+        .unwrap_or_else(|| panic!("{}: missing package-cli job", path.display()));
+    assert!(
+        job.1.contains("package-cli-gate"),
+        "{}: package-cli must wait on the path gate so unrelated PRs stay fast",
+        path.display()
+    );
+    assert!(
+        job.1.contains("package-cli.sh")
+            && job.1.contains("x86_64-pc-windows-msvc")
+            && job.1.contains("x86_64-unknown-linux-musl")
+            && job.1.contains("windows-latest")
+            && job.1.contains("ubuntu-latest"),
+        "{}: package-cli must run the packager for Windows and one Linux target",
+        path.display()
+    );
+}
+
+#[test]
+fn release_cross_compiles_intel_macos_on_macos_latest() {
+    let path = repo_root().join(".github/workflows/release.yml");
+    let text = read(&path);
+    assert!(
+        text.contains("- os: macos-latest\n            target: x86_64-apple-darwin")
+            || text.contains("- os: macos-latest\r\n            target: x86_64-apple-darwin"),
+        "{}: x86_64-apple-darwin must stay on macos-latest (Apple Silicon cross-compile)",
+        path.display()
+    );
+    assert!(
+        !text.contains("os: macos-13"),
+        "{}: macos-13 Intel runners are retired; do not send x86_64-apple-darwin there",
+        path.display()
+    );
+    let script = read(&repo_root().join(".github/scripts/package-cli.sh"));
+    assert!(
+        script.contains("softwareupdate --install-rosetta --agree-to-license"),
+        "package-cli.sh must install Rosetta 2 before running the x86_64 macOS binary on Apple Silicon"
     );
 }
