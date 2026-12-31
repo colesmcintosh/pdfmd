@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Changed
+
+- README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
+
 ### Fixed
 
 - Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
@@ -29,6 +33,7 @@ covering changes since `v0.4.1`.
 ### Internal
 
 - CI runs the Python wheel build, install, import, unit tests, `py.typed` check, and CLI smoke on macOS and Windows for `main` pushes and `workflow_dispatch`, matching the Rust test job. Pull requests still use Ubuntu only. Ubuntu check names stay `python (3.11)` and `python (3.13)`.
+- Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
   version. The job is advisory (`semver-checks`) and does not rename the
   required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
