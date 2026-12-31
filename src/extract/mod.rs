@@ -47,6 +47,27 @@ pub mod fuzz_api {
         let _ = super::cmap::parse(data);
         let _ = super::cmap::parse_encoding(data);
     }
+
+    /// Tokenize a PDF content stream, including inline-image data after `BI`.
+    pub fn content_tokenize(data: &[u8]) {
+        let mut parser = super::parser::Parser::new(data);
+        loop {
+            match parser.next_token() {
+                super::parser::Token::Op(op) if op == b"BI" => loop {
+                    match parser.next_token() {
+                        super::parser::Token::Op(op) if op == b"ID" => {
+                            parser.skip_inline_image();
+                            break;
+                        }
+                        super::parser::Token::Eof => return,
+                        _ => {}
+                    }
+                },
+                super::parser::Token::Eof => break,
+                _ => {}
+            }
+        }
+    }
 }
 
 use content::{page_font_refs, ImageFilenames, PageFonts};
@@ -1474,5 +1495,8 @@ mod fuzz_api_tests {
         super::fuzz_api::cff_parse(&[1, 0, 4, 1]);
         super::fuzz_api::cmap_parse(&[]);
         super::fuzz_api::cmap_parse(b"1 beginbfchar <41> <0041> endbfchar");
+        super::fuzz_api::content_tokenize(&[]);
+        super::fuzz_api::content_tokenize(b"BT /F1 12 Tf (Hello) Tj ET");
+        super::fuzz_api::content_tokenize(b"BI /W 1 /H 1 /CS /G ID \x00 EI");
     }
 }

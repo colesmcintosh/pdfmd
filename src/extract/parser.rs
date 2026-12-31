@@ -896,6 +896,10 @@ mod tests {
         let toks = ops(b"(unclosed forever");
         assert_eq!(toks.len(), 1);
         assert!(toks[0].starts_with("str:"));
+        // A trailing backslash at EOF is an escape of nothing, not a hang.
+        let toks = ops(b"(ends with \\");
+        assert_eq!(toks.len(), 1);
+        assert!(toks[0].starts_with("str:"));
     }
 
     #[test]

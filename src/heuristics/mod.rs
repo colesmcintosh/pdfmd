@@ -1326,6 +1326,7 @@ fn wrap_linked_runs(spans: &[&Span], mut push: impl FnMut(&mut String, usize, &S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extract::layout::PathRect;
 
     #[test]
     fn named_section_titles_are_headings() {
@@ -1337,8 +1338,20 @@ mod tests {
             format_page("Introduction\n\nBody copy goes here."),
             "# Introduction\n\nBody copy goes here."
         );
+        for title in [
+            "References",
+            "Bibliography",
+            "Conclusion",
+            "Conclusions",
+            "Acknowledgements",
+            "Acknowledgments",
+            "Related Work",
+            "Related Works",
+        ] {
+            let md = format_page(&format!("{title}\n\nBody copy goes here."));
+            assert!(md.starts_with(&format!("## {title}")), "{title} -> {md}");
+        }
     }
-    use crate::extract::layout::PathRect;
 
     fn sp(text: &str, x: f32, y: f32, size: f32) -> Span {
         Span {

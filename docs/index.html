@@ -97,7 +97,9 @@
 pdfmd paper.pdf -o out.md               <span class="c"># write to file</span>
 pdfmd paper.pdf --page-breaks           <span class="c"># insert --- between pages</span>
 pdfmd paper.pdf --extract-images figs   <span class="c"># JPEG, JP2, and PNG rasters</span>
-cat paper.pdf | pdfmd -                 <span class="c"># read from stdin</span></code></pre>
+pdfmd -- -report.pdf                    <span class="c"># filename starting with a dash</span>
+cat paper.pdf | pdfmd -                 <span class="c"># read from stdin</span>
+pdfmd https://example.com/x.pdf         <span class="c"># fetched via curl on PATH</span></code></pre>
       </div>
 
       <div class="panel" id="panel-rust" role="tabpanel" aria-labelledby="tab-rust" hidden inert>
