@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Internal
+
+- Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

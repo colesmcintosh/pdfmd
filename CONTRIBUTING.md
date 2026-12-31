@@ -48,9 +48,31 @@ cargo +nightly fuzz run convert fuzz/artifacts/convert/crash-<hash>
 cargo +nightly fuzz tmin convert fuzz/artifacts/convert/crash-<hash>
 ```
 
+[`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs the same
+targets weekly (Monday cron) and on `workflow_dispatch`. It installs
+nightly and a pinned `cargo-fuzz` (`CARGO_FUZZ_VERSION`), lists targets
+with `cargo fuzz list`, and runs each for `-max_total_time=300` seeded
+from `fuzz/corpus/<target>/`. A failing job uploads `fuzz/artifacts/` as
+the `fuzz-artifacts` workflow artifact.
+
+To reproduce a CI crash locally, download that zip from the Actions run,
+unpack it, and pass the crash file to the matching target. CI pins
+`cargo-fuzz` 0.13.2; use that version so the binary matches:
+
+```sh
+cargo install cargo-fuzz --version 0.13.2 --locked
+rustup toolchain install nightly
+# unpacking the artifact yields <target>/crash-<hash>
+cargo +nightly fuzz run convert path/to/convert/crash-<hash>
+cargo +nightly fuzz tmin convert path/to/convert/crash-<hash>
+```
+
+Replace `convert` with the directory name under the artifact. After a
+fix, add a regression test with the minimized bytes under the normal
+`cargo test` suite.
+
 Malformed PDFs must return `PdfError` or degrade; they must not panic,
-hang, or allocate without bound. After a fix, add a regression test with
-the minimized bytes under the normal `cargo test` suite.
+hang, or allocate without bound.
 
 ## First contribution
 

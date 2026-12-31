@@ -1,0 +1,85 @@
+name: Fuzz
+
+# Separate from ci.yml because a sanitizer build plus minutes per target
+# is too slow for the PR merge gate. `cargo fuzz list` picks up new
+# targets without editing this file. Nightly floats; cargo-fuzz is
+# pinned so a bad crates.io release cannot change what CI runs.
+
+on:
+  schedule:
+    # Monday 05:17 UTC. The 17 is to miss the top-of-hour stampede.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_FUZZ_VERSION: "0.13.2"
+  # Seconds of libFuzzer time per target, after the sanitizer build.
+  MAX_TOTAL_TIME: "300"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Forks inherit the workflow; a weekly run there cannot upload to
+    # this repo and only burns their minutes.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'colesmcintosh/pdfmd'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: nightly
+        run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --version "${CARGO_FUZZ_VERSION}" --locked
+      - name: run
+        # Step timeout so a hang still leaves the upload step runnable.
+        # Job timeout above is the backstop.
+        timeout-minutes: 50
+        run: |
+          set -euo pipefail
+          mapfile -t targets < <(cargo +nightly fuzz list)
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "cargo fuzz list produced no targets" >&2
+            exit 1
+          fi
+          status=0
+          for target in "${targets[@]}"; do
+            echo "::group::${target}"
+            # cargo-fuzz seeds from fuzz/corpus/<target>/ when no extra
+            # corpus args are given. convert_images writes PNGs under
+            # fuzz-images/; ASan makes those slower, so hang detection
+            # is 30s for every target (the convert_images floor).
+            if ! cargo +nightly fuzz run "$target" -- \
+              -max_total_time="${MAX_TOTAL_TIME}" \
+              -max_len=65536 \
+              -timeout=30 \
+              -rss_limit_mb=2048; then
+              echo "target ${target} failed" >&2
+              status=1
+            fi
+            rm -rf fuzz-images
+            echo "::endgroup::"
+          done
+          exit "${status}"
+      - name: upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
