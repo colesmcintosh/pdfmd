@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Internal
+
+- CI runs the Python wheel build, install, import, unit tests, `py.typed` check, and CLI smoke on macOS and Windows for `main` pushes and `workflow_dispatch`, matching the Rust test job. Pull requests still use Ubuntu only. Ubuntu check names stay `python (3.11)` and `python (3.13)`.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

@@ -146,14 +146,26 @@ jobs:
           cargo test --locked --doc --all-features
 
   python:
-    name: python (${{ matrix.python }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Ubuntu names stay `python (3.11)` / `python (3.13)` — those are
+    # required checks. macOS/Windows append the runner so they don't
+    # collide: `python (3.11, macos-latest)`.
+    name: ${{ matrix.os == 'ubuntu-latest' && format('python ({0})', matrix.python) || format('python ({0}, {1})', matrix.python, matrix.os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # Windows runners default to PowerShell, where `$RUNNER_TEMP` is empty
+    # and `head` is missing. Git Bash is on every GitHub-hosted image.
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         # Test the minimum supported Python and a newer interpreter.
         python: ["3.11", "3.13"]
+        # Same gate as the Rust test job: PRs stay on Ubuntu; macOS and
+        # Windows run on main and workflow_dispatch so .dylib / .dll
+        # packaging is actually exercised.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
     env:
       # These tests only need a cdylib that loads and answers correctly.
       # LTO and one codegen unit buy runtime speed nothing here measures,
@@ -174,21 +186,25 @@ jobs:
         run: python -m unittest discover -s python/tests
       - name: build and install the wheel
         # Without this, setup.py shells out to its own `cargo build
-        # --release` and pays for the whole crate a second time.
+        # --release` and pays for the whole crate a second time. Cargo
+        # names the cdylib libpdfmd.so, libpdfmd.dylib, or pdfmd.dll.
         env:
-          PDFMD_LIBRARY: ${{ github.workspace }}/target/release/libpdfmd.so
+          PDFMD_LIBRARY: ${{ github.workspace }}/target/release/${{ runner.os == 'Windows' && 'pdfmd.dll' || (runner.os == 'macOS' && 'libpdfmd.dylib' || 'libpdfmd.so') }}
         run: |
           python -m pip wheel ./python --no-deps -w dist
           python -m pip install --no-index --find-links dist pdfmd
+      # working-directory is runner-native, so Windows temp paths never
+      # pass through bash `cd` or a Python string literal (where `\t` in
+      # `D:\a\_temp` would become a tab).
       - name: the installed package finds its own library
-        run: |
-          cd "$RUNNER_TEMP"
-          python -c "import pdfmd; print(pdfmd.__version__, pdfmd.library_path())"
+        working-directory: ${{ runner.temp }}
+        run: python -c "import pdfmd; print(pdfmd.__version__, pdfmd.library_path())"
       - name: the installed package ships py.typed
-        run: |
-          cd "$RUNNER_TEMP"
-          python -c "from pathlib import Path; import pdfmd; marker = Path(pdfmd.__file__).resolve().parent / 'py.typed'; assert marker.is_file(), marker"
+        working-directory: ${{ runner.temp }}
+        run: python -c "from pathlib import Path; import pdfmd; marker = Path(pdfmd.__file__).resolve().parent / 'py.typed'; assert marker.is_file(), marker"
       - name: the installed console script converts a PDF
+        env:
+          PDFMD_OUT: ${{ runner.temp }}/out.md
         run: |
-          pdfmd tests/fixtures/sample.pdf -o "$RUNNER_TEMP/out.md"
-          head -1 "$RUNNER_TEMP/out.md"
+          pdfmd tests/fixtures/sample.pdf -o "$PDFMD_OUT"
+          python -c "import os; from pathlib import Path; print(Path(os.environ['PDFMD_OUT']).read_text(encoding='utf-8').splitlines()[0])"

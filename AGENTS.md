@@ -67,8 +67,9 @@ Run `fmt`, `clippy`, `test --all-targets --all-features`, `test --doc`,
 and `cargo doc --all-features --no-deps` before pushing. CI runs that
 set on Ubuntu for every PR, plus `cargo test --locked --all-targets
 --all-features` and the doctests on the `rust-version` in `Cargo.toml`.
-macOS and Windows tests run on `main`. `--all-features` compiles the
-dev harnesses. `cargo package --locked` is the publish-tarball check.
+macOS and Windows tests, including the Python wheel job, run on `main`.
+`--all-features` compiles the dev harnesses. `cargo package --locked` is
+the publish-tarball check.
 `#![warn(missing_docs)]` plus `RUSTDOCFLAGS="-D warnings"` keep the
 docs.rs surface complete.
 
