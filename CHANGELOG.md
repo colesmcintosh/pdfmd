@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Security
+
+- Hostile PDFs can no longer size allocations from declared counts that exceed the bytes actually present. Xref stream `/W` field widths are capped (ISO byte counts, not gigabyte slices), `/Size` and `/Index` must fit in `u32` and a subsection cannot request more rows than the payload holds, image `/Width`/`/Height` are refused before raster decode (65 536 per side, 64 megapixels), and a PNG predictor with fewer than one scanline no longer allocates a 128 MiB previous row from `/Columns`. Classic xref subsection counts, object-stream `/N`/`/First`, CMap `beginbfrange`/`begincidrange` spans, CID `/W` ranges, and dictionary entry counts were already bounded; each site now has a hand-built PDF regression test.
+
 ### Fixed
 
 - Table cells that contain citations such as `[1]` no longer hang while
