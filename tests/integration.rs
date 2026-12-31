@@ -602,6 +602,21 @@ fn cli_pages_selects_a_subset_and_rejects_out_of_range() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_pages_rejects_non_utf8_value() {
+    use std::os::unix::ffi::OsStringExt;
+
+    assert_cli_error(
+        [
+            reference_pdf().into(),
+            "--pages".into(),
+            OsString::from_vec(vec![0xFF]),
+        ],
+        "must be valid UTF-8",
+    );
+}
+
 #[test]
 fn cli_version_prints_pkg_version() {
     assert!(assert_cli_ok(["--version".into()]).starts_with("pdfmd "));
