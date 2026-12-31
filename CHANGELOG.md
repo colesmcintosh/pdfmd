@@ -14,6 +14,15 @@ covering changes since `v0.4.1`.
 
 - A hand-written `include/pdfmd.h` matching the C ABI in `src/ffi.rs`, shipped in the crate package. A layout test parses the header and compiles `_Static_assert`s against `size_of` / `align_of` / field offsets. CI on Ubuntu builds `tests/c/smoke.c` and converts `tests/fixtures/sample.pdf` through the cdylib. ([#122](https://github.com/colesmcintosh/pdfmd/pull/122))
 
+### Fixed
+
+- The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
+
+### Internal
+
+- CI runs `package-cli.sh` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl` on pull requests that touch `.github/scripts/**`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Cargo.toml`, or `src/bin/**`, and on every push to `main`.
+- `x86_64-apple-darwin` stays a cross-compile on `macos-latest` (Apple Silicon, universal SDK, Rosetta 2 for the packager smoke test). GitHub has retired the Intel `macos-13` runners.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
