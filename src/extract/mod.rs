@@ -18,9 +18,10 @@ mod parser;
 mod sfnt;
 pub(crate) mod structure;
 
+use layout::SpanKind;
 use orient::{normalize_rotate, PageGeom};
 
-pub(crate) use content::IMAGE_MARK;
+pub(crate) use content::{IMAGE_ALT_MARK, IMAGE_MARK};
 pub use layout::PageLayout;
 pub(crate) use structure::RoleMap;
 
@@ -244,7 +245,7 @@ fn extract_document_inner(
         .zip(page_xobject_refs_per_page.iter())
         .map(|((page_id, font_refs), xobject_refs)| (*page_id, font_refs, xobject_refs))
         .collect();
-    let page_layouts: Vec<PageLayout> =
+    let mut page_layouts: Vec<PageLayout> =
         crate::util::parallel_map(&inputs, |_, (page_id, font_refs, xobject_refs)| {
             extract_one_page(
                 &doc,
@@ -256,7 +257,8 @@ fn extract_document_inner(
                 keep_text,
             )
         });
-    let roles = structure::role_map(&doc);
+    let (roles, figure_alts) = structure::structure_maps(&doc);
+    apply_figure_alts(&mut page_layouts, &page_indices, &figure_alts);
 
     Ok(ExtractedDocument {
         layouts: page_layouts,
@@ -265,6 +267,26 @@ fn extract_document_inner(
         roles,
         page_count,
     })
+}
+
+/// Fill image-span `/Alt` from `/Figure` structure elements when the content
+/// stream did not already supply one on the marked-content property list.
+fn apply_figure_alts(layouts: &mut [PageLayout], page_indices: &[usize], alts: &structure::AltMap) {
+    if alts.is_empty() {
+        return;
+    }
+    for (layout, &page_idx) in layouts.iter_mut().zip(page_indices) {
+        for span in &mut layout.spans {
+            if span.kind != SpanKind::Image || span.alt.is_some() {
+                continue;
+            }
+            if let Some(mcid) = span.mcid {
+                if let Some(alt) = alts.get(&(page_idx, mcid)) {
+                    span.alt = Some(alt.clone());
+                }
+            }
+        }
+    }
 }
 
 /// Extract the textual content of a PDF document. Pages are returned as
