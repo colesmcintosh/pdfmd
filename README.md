@@ -11,7 +11,7 @@
 
 A fast, **zero-dependency** PDF → Markdown converter written in Rust.
 
-`pdfmd` owns the entire stack from PDF bytes to Markdown — xref and object-stream reader, zlib/DEFLATE decoder, fonts and `ToUnicode` CMaps, content-stream interpreter, layout heuristics, and CLI parser — with an empty `[dependencies]` table. It targets born-digital PDFs that already have a text layer: a scanned or image-only page produces no text. See [`VISION.md`](VISION.md) for the design principles and [colesmcintosh.github.io/pdfmd](https://colesmcintosh.github.io/pdfmd/) for an overview.
+`pdfmd` owns the entire stack from PDF bytes to Markdown — xref and object-stream reader, zlib/DEFLATE decoder, fonts and `ToUnicode` CMaps, content-stream interpreter, layout heuristics, and CLI parser — with an empty `[dependencies]` table. It extracts an existing text layer, including invisible OCR text (`Tr 3` from tools such as ocrmypdf or Acrobat). It does not OCR: a scanned or image-only page with no text layer produces no text. See [`VISION.md`](VISION.md) for the design principles and [colesmcintosh.github.io/pdfmd](https://colesmcintosh.github.io/pdfmd/) for an overview.
 
 ## Install
 
@@ -191,7 +191,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-836 Rust tests (677 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 10 workflow policy tests + 7 doctests) plus 57 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+846 Rust tests (683 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 14 workflow policy tests + 7 doctests) plus 57 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -221,7 +221,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 ## Limitations
 
 - Smaller runs clearly raised or lowered next to body text are rendered as inline HTML, e.g. `10<sup>20</sup>` and `H<sub>2</sub>O`. Same-size or ambiguous shifts may still be flattened.
-- Born-digital PDFs with a text layer. A scanned or image-only page has no text to extract, so it adds nothing to the Markdown. The CLI prints those page numbers on stderr. There is no OCR.
+- pdfmd does not OCR. A scanned or image-only page with no text layer adds nothing to the Markdown, and the CLI prints those page numbers on stderr. An existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat) is extracted like visible text.
 - Targets academic and prose documents; forms, invoices, spanned cells, nested tables, and complex math stay best-effort reflow.
 - Simple fonts without a `ToUnicode` CMap, standard encoding, or `/Differences` array drop glyphs. Composite (Type 0) fonts without ToUnicode recover text from an embedded `/Encoding` CMap plus the descendant font program (TrueType `cmap`, or CFF charset glyph names). Identity-H/V with `/CIDSystemInfo` Ordering `UCS` / `UCS2` / `UCS4` treats the CID as Unicode. Predefined Unicode CJK CMaps (`UniGB-UCS2-H`, `UniJIS-UTF16-H`, and the other `Uni*-UCS2/UTF8/UTF16/UTF32-H/V` names) decode character codes directly as Unicode. Non-Unicode predefined CMaps such as `GBK-EUC-H`, `90ms-RKSJ-H`, and `ETen-B5-H` need large code-to-CID tables that are not bundled; those fonts still need ToUnicode. Collections such as Adobe-Japan1 are not loaded.
 - Encrypted PDFs (`PdfError::Encrypted`) and `LZWDecode` streams are unsupported by design. Damaged PDFs (broken xrefs, truncated trailers, hybrid `/XRefStm` files, truncated DEFLATE) are repaired best-effort. Malformed input returns `PdfError`.
