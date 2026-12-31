@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import http.server
 import importlib.util
 import io
 import os
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import typing
 import unittest
 from pathlib import Path
@@ -308,6 +310,88 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(printed.getvalue().strip(), f"pdfmd {pdfmd.__version__}")
 
 
+class UrlFetchTests(unittest.TestCase):
+    def test_fetch_url_rejects_non_http_schemes(self) -> None:
+        with self.assertRaises(OSError) as caught:
+            cli._fetch_url("file:///etc/passwd")
+        self.assertIn("http", str(caught.exception))
+        with self.assertRaises(OSError):
+            cli._fetch_url("ftp://example.com/x.pdf")
+
+    def test_fetch_url_passes_a_timeout(self) -> None:
+        class _Opener:
+            def __init__(self) -> None:
+                self.timeout: object = None
+
+            def open(self, url: str, timeout: object = None) -> typing.NoReturn:
+                self.timeout = timeout
+                raise OSError("stop")
+
+        opener = _Opener()
+        with self.assertRaises(OSError):
+            cli._fetch_url("https://example.invalid/x.pdf", opener=opener)
+        self.assertEqual(opener.timeout, cli._FETCH_TIMEOUT_SECS)
+
+    def test_read_capped_rejects_content_length_over_the_limit(self) -> None:
+        response = _FakeResponse(b"abc", content_length="100")
+        with self.assertRaises(OSError) as caught:
+            cli._read_capped(response, 10)
+        self.assertIn("size limit", str(caught.exception))
+        self.assertEqual(response.reads, 0)
+
+    def test_read_capped_rejects_a_body_over_the_limit(self) -> None:
+        with self.assertRaises(OSError) as caught:
+            cli._read_capped(_FakeResponse(b"abcdefghij"), 4)
+        self.assertIn("size limit", str(caught.exception))
+
+    def test_read_capped_returns_a_body_within_the_limit(self) -> None:
+        self.assertEqual(cli._read_capped(_FakeResponse(b"%PDF-1.4"), 1024), b"%PDF-1.4")
+
+    def test_read_capped_ignores_a_non_numeric_content_length(self) -> None:
+        self.assertEqual(
+            cli._read_capped(_FakeResponse(b"ok", content_length="n/a"), 1024),
+            b"ok",
+        )
+
+    def test_fetch_returns_bytes_from_an_http_url(self) -> None:
+        with _http_server(_OkHandler) as base:
+            self.assertEqual(cli._fetch_url(f"{base}/ok"), b"%PDF-1.4")
+
+    def test_fetch_follows_an_http_redirect(self) -> None:
+        with _http_server(_HttpRedirectHandler) as base:
+            self.assertEqual(cli._fetch_url(f"{base}/redir"), b"%PDF-1.4")
+
+    def test_fetch_refuses_a_redirect_to_file(self) -> None:
+        with _http_server(_FileRedirectHandler) as base:
+            with self.assertRaises(OSError) as caught:
+                cli._fetch_url(f"{base}/to-file")
+            self.assertIn("file://", str(caught.exception).lower())
+
+    def test_fetch_refuses_a_redirect_to_ftp(self) -> None:
+        with _http_server(_FtpRedirectHandler) as base:
+            with self.assertRaises(OSError) as caught:
+                cli._fetch_url(f"{base}/to-ftp")
+            self.assertIn("ftp://", str(caught.exception).lower())
+
+    def test_opener_cannot_open_a_file_url(self) -> None:
+        with tempfile.NamedTemporaryFile() as handle:
+            handle.write(b"%PDF-1.4")
+            handle.flush()
+            url = Path(handle.name).as_uri()
+            with self.assertRaises(OSError):
+                cli._url_opener().open(url)
+
+    def test_cli_reports_a_rejected_url_fetch(self) -> None:
+        with _http_server(_FileRedirectHandler) as base:
+            out, err = io.BytesIO(), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cli.main(
+                    [f"{base}/to-file"], stdin=io.BytesIO(), stdout=out
+                )
+            self.assertEqual((code, out.getvalue()), (1, b""))
+            self.assertIn("failed to read", err.getvalue())
+
+
 class MetadataTests(unittest.TestCase):
     def test_version_matches_the_crate(self) -> None:
         manifest = FIXTURE.parents[2] / "Cargo.toml"
@@ -403,6 +487,80 @@ class LibraryDiscoveryTests(unittest.TestCase):
             self.assertIn("nope.so", str(caught.exception))
         finally:
             del os.environ["PDFMD_LIBRARY"]
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes, content_length: str | None = None) -> None:
+        self._buf = io.BytesIO(body)
+        self.headers: dict[str, str] = {}
+        if content_length is not None:
+            self.headers["Content-Length"] = content_length
+        self.reads = 0
+
+    def read(self, n: int = -1) -> bytes:
+        self.reads += 1
+        return self._buf.read(n)
+
+
+class _QuietHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+class _OkHandler(_QuietHandler):
+    def do_GET(self) -> None:
+        body = b"%PDF-1.4"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _HttpRedirectHandler(_QuietHandler):
+    def do_GET(self) -> None:
+        if self.path == "/redir":
+            self.send_response(302)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = b"%PDF-1.4"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _FileRedirectHandler(_QuietHandler):
+    def do_GET(self) -> None:
+        self.send_response(302)
+        self.send_header("Location", "file:///etc/passwd")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+class _FtpRedirectHandler(_QuietHandler):
+    def do_GET(self) -> None:
+        self.send_response(302)
+        self.send_header("Location", "ftp://example.com/x.pdf")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+@contextlib.contextmanager
+def _http_server(handler_cls: type[http.server.BaseHTTPRequestHandler]) -> typing.Iterator[str]:
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        yield f"http://{host}:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def _type_checker_command() -> list[str] | None:
