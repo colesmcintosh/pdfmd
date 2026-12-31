@@ -15,3 +15,9 @@ corpus/**
 !corpus/cff/seed-*
 !corpus/cmap/
 !corpus/cmap/seed-*
+!corpus/deflate/
+!corpus/deflate/seed-*
+!corpus/pdf/
+!corpus/pdf/seed-*
+!corpus/content/
+!corpus/content/seed-*
