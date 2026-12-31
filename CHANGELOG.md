@@ -36,6 +36,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- Dependabot watches `cargo` in `/fuzz` (`libfuzzer-sys`) and `pip` in `/python` (the setuptools build-system floor), grouped on the same weekly schedule as Actions. There is no root `cargo` entry: `[dependencies]` is empty. `tests/workflows.rs` fails if those directories drop out of `.github/dependabot.yml`.
 - Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`. ([#116](https://github.com/colesmcintosh/pdfmd/pull/116))
 - Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
