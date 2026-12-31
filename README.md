@@ -52,6 +52,12 @@ cat input.pdf | pdfmd -                     # read from stdin
 pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 ```
 
+### URL input
+
+`http://` and `https://` inputs are fetched before conversion. Other schemes, including `file://` and `ftp://`, are treated as paths, not downloads. The Rust CLI shells out to `curl` on `PATH` with `--fail --location`, a 120-second `--max-time`, at most 10 redirects, and `--proto` / `--proto-redir` limited to `http,https` so a `Location` header cannot jump to `file://` or another scheme curl supports. Downloads are capped at 2 GiB (`--max-filesize`): hundred-megabyte documents are in scope, born-digital PDFs sit well under 2 GiB, and the CLI already holds the whole file in memory. `curl` only applies that cap when the server sends `Content-Length`.
+
+The Python CLI (`python -m pdfmd`) uses `urllib` instead of `curl`, with the same scheme, redirect, timeout, and size limits. It also refuses `file://` / `ftp://` redirects and does not install urllib's file or FTP handlers.
+
 Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, and encodes other supported rasters to PNG with the in-crate encoder. That includes DeviceGray, DeviceRGB, and DeviceCMYK at 1, 2, 4, 8, or 16 bits per component (16-bit samples are downsampled to 8), `/Indexed` images with a Gray/RGB/CMYK base (written as palette PNGs), `/ImageMask` 1-bit stencils as grayscale, and `/ICCBased` spaces whose `/N` is 1, 3, or 4. Soft masks and full ICC profiles are skipped. Extraction follows nested Form XObjects and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
 
 `--pages` takes a 1-based inclusive selection: a single page (`3`), a closed range (`3-5`), an open-ended range (`7-`), or a comma list (`1,3-5`). Pages outside the document are an error. Unselected pages are skipped before extraction. `empty_pages` still uses original document page numbers. Images from the selected pages are numbered from `img-001`.
@@ -70,7 +76,7 @@ A failure exits with status 1 and writes the diagnostic to stderr, so `pdfmd in.
 | Page selection | `--pages` is malformed, names page 0, or names a page outside the document. |
 | Output path | The Markdown file or extracted images cannot be written to the requested `--output` path or `--extract-images` directory. |
 | Output pipe | Writing to stdout fails because the reader closed the pipe. |
-| URL input | `curl` cannot be found on `PATH` or the fetch fails. |
+| URL input | `curl` cannot be found on `PATH`, the fetch fails, a redirect leaves http(s), too many redirects, or the download exceeds 2 GiB. |
 
 ## Library
 
@@ -111,7 +117,7 @@ result.write_images("figs")
 batch = pdfmd.convert_many(["a.pdf", "b.pdf", raw_bytes], workers=8)
 ```
 
-An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs. Set `PDFMD_LIBRARY` to point at an explicit shared library. That Python CLI uses argparse, so a usage error exits with status 2; conversion and I/O failures still exit 1.
+An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a checkout) with the same flags as the Rust binary, using `urllib` for URL inputs (http/https only; see [URL input](#url-input)). Set `PDFMD_LIBRARY` to point at an explicit shared library. That Python CLI uses argparse, so a usage error exits with status 2; conversion and I/O failures still exit 1.
 
 ### C ABI
 
@@ -184,7 +190,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-793 Rust tests (646 library unit + 26 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+799 Rust tests (646 library unit + 32 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 57 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
