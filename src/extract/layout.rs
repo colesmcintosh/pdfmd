@@ -42,27 +42,30 @@ pub struct PageLayout {
 
 /// Infer bold/italic/mono from a PDF font name (`/BaseFont` or resource name).
 pub fn font_style(name: &[u8]) -> (bool, bool, bool) {
-    let lower = name.to_ascii_lowercase();
-    let n = lower.as_slice();
-    let bold = contains(n, b"bold")
-        || contains(n, b"black")
-        || contains(n, b"heavy")
-        || contains(n, b"demibold")
-        || contains(n, b"semibold")
+    // Shortest marker is 4 bytes (`bold`, `ital`, `medi`, `mono`).
+    if name.len() < 4 {
+        return (false, false, false);
+    }
+    let bold = contains_ci(name, b"bold")
+        || contains_ci(name, b"black")
+        || contains_ci(name, b"heavy")
+        || contains_ci(name, b"demibold")
+        || contains_ci(name, b"semibold")
         // URW's Times clone (`NimbusRomNo9L-Medi`) spells bold "Medi".
-        || contains(n, b"medi");
-    let italic = contains(n, b"ital") || contains(n, b"oblique");
-    let mono = contains(n, b"courier")
-        || contains(n, b"mono")
-        || contains(n, b"consolas")
-        || contains(n, b"menlo")
-        || contains(n, b"monaco")
-        || contains(n, b"lucidaconsole");
+        || contains_ci(name, b"medi");
+    let italic = contains_ci(name, b"ital") || contains_ci(name, b"oblique");
+    let mono = contains_ci(name, b"courier")
+        || contains_ci(name, b"mono")
+        || contains_ci(name, b"consolas")
+        || contains_ci(name, b"menlo")
+        || contains_ci(name, b"monaco")
+        || contains_ci(name, b"lucidaconsole");
     (bold, italic, mono)
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
+fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 #[cfg(test)]
@@ -78,5 +81,8 @@ mod tests {
         assert_eq!(font_style(b"Helv"), (false, false, false));
         assert_eq!(font_style(b"NimbusRomNo9L-Medi"), (true, false, false));
         assert_eq!(font_style(b"NimbusRomNo9L-ReguItal"), (false, true, false));
+        assert_eq!(font_style(b"TIMES-BOLD"), (true, false, false));
+        assert_eq!(font_style(b"F1"), (false, false, false));
+        assert_eq!(font_style(b"TT2"), (false, false, false));
     }
 }

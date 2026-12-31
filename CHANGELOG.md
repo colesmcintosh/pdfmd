@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Internal
+
+- `Tf` uses a cached bold/italic/mono flag from `/BaseFont` instead of rescanning the name on every font-select operator. Resource names still go through `font_style` so a `/Times-Bold` resource keeps working.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

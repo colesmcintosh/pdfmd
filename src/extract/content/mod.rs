@@ -562,7 +562,7 @@ fn dispatch<'fonts>(
                 let (b1, i1, m1) = font_style(name);
                 let (b2, i2, m2) = state
                     .font
-                    .map(|f| font_style(&f.base_font))
+                    .map(|f| (f.bold, f.italic, f.mono))
                     .unwrap_or((false, false, false));
                 state.bold = b1 || b2;
                 state.italic = i1 || i2;
@@ -2053,15 +2053,13 @@ ET
         assert!((layout.rects[0].w - 30.0).abs() < 0.1);
     }
 
-    fn measured_layout(content: &[u8]) -> PageLayout {
-        let font = PdfFont::with_uniform_width(500.0);
-        let fonts = font_map(&font);
+    fn layout_for(fonts: &PageFonts<'_>, content: &[u8]) -> PageLayout {
         let forms = HashMap::new();
         let form_fonts = HashMap::new();
         let images = HashMap::new();
         extract_page_layout(
             content,
-            &fonts,
+            fonts,
             &HashMap::new(),
             &LayoutForms {
                 xobjects: &forms,
@@ -2073,6 +2071,37 @@ ET
             true,
         )
         .0
+    }
+
+    #[test]
+    fn tf_reads_cached_base_font_style() {
+        let mut font = PdfFont::with_uniform_width(500.0);
+        font.bold = true;
+        font.italic = true;
+        let fonts = font_map(&font);
+        let layout = layout_for(&fonts, b"BT /F1 12 Tf (Hi) Tj ET");
+        assert_eq!(layout.spans.len(), 1);
+        assert!(layout.spans[0].bold);
+        assert!(layout.spans[0].italic);
+        assert!(!layout.spans[0].mono);
+    }
+
+    #[test]
+    fn tf_resource_name_style_still_applies() {
+        let font = PdfFont::with_uniform_width(500.0);
+        let mut fonts = HashMap::new();
+        fonts.insert(b"Times-Bold".to_vec(), &font);
+        let layout = layout_for(&fonts, b"BT /Times-Bold 12 Tf (Hi) Tj ET");
+        assert_eq!(layout.spans.len(), 1);
+        assert!(layout.spans[0].bold);
+        assert!(!layout.spans[0].italic);
+        assert!(!layout.spans[0].mono);
+    }
+
+    fn measured_layout(content: &[u8]) -> PageLayout {
+        let font = PdfFont::with_uniform_width(500.0);
+        let fonts = font_map(&font);
+        layout_for(&fonts, content)
     }
 
     #[test]
