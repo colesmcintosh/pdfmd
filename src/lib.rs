@@ -41,8 +41,14 @@ mod pdf;
 mod util;
 
 /// Parser entry points used by the cargo-fuzz crate.
+///
+/// Compiled only with the `fuzzing` feature, which the `fuzz/` crate enables.
+/// Not part of the published API.
 #[cfg(feature = "fuzzing")]
-pub use extract::fuzz_api;
+pub mod fuzz_api {
+    pub use crate::extract::fuzz_api::*;
+    pub use crate::pdf::fuzz_api::*;
+}
 
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};

@@ -10,6 +10,13 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Internal
+
+- The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
+  FlateDecode inflater (including the decompressed-size cap), the object /
+  xref / repair parsers, and the content-stream tokenizer. Entry points stay
+  behind the default-off `fuzzing` feature.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
