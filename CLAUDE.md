@@ -58,8 +58,8 @@ python -m unittest discover -s python/tests
 - Image sentinels (`\u{0001}filename\u{0001}`) and
   `lib::rewrite_image_marks` must stay in sync. Destinations that
   CommonMark cannot parse bare are wrapped in angle brackets.
-- Bindings go through the C ABI in `src/ffi.rs`. No PyO3, no maturin —
-  `python/` is `ctypes` and stdlib only, on both sides.
+- Bindings go through the C ABI in `src/ffi.rs` (`include/pdfmd.h`). No
+  PyO3, no maturin — `python/` is `ctypes` and stdlib only, on both sides.
 - `src/bin/*` is profiling / comparison only, behind `--features
   dev-harness`. Don't import it.
 - Releases: tag `v<Cargo.toml version>`. See `CONTRIBUTING.md`. Do not

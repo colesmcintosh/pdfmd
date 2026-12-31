@@ -36,7 +36,8 @@ dev-harness = []
 fuzzing = []
 
 # `cdylib` alongside `rlib` so `src/ffi.rs` ships a C ABI for the Python
-# package in `python/`; the rlib is what `cargo test` and Rust callers use.
+# package in `python/` and for `include/pdfmd.h`; the rlib is what
+# `cargo test` and Rust callers use.
 [lib]
 crate-type = ["rlib", "cdylib"]
 

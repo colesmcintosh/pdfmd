@@ -13,7 +13,7 @@ interpreter, heuristics, argv parser) is implemented in this crate.
 
 - Library entry: `src/lib.rs` (`convert_pdf_to_markdown`)
 - CLI entry: `src/main.rs` → `src/cli.rs`
-- C ABI: `src/ffi.rs` (cdylib); Python bindings: `python/`
+- C ABI: `src/ffi.rs` (cdylib) + `include/pdfmd.h`; Python bindings: `python/`
 - Errors: `pdf::PdfError`, re-exported as `Error`
 - Vision: `VISION.md`
 
@@ -27,10 +27,11 @@ src/heuristics/   columns, tables, headings, lists, emphasis → Markdown
 src/lib.rs        public API + title promotion + image-mark rewrite
 src/cli.rs        argv parser, file/URL/stdin I/O (no clap)
 src/ffi.rs        C ABI over convert_pdf_to_markdown (cdylib)
+include/pdfmd.h   C header matching src/ffi.rs (shipped in the crate package)
 src/util.rs       parallel_map (std::thread::scope worker pool)
 src/bin/          profile.rs, opendataloader.rs, quality.rs — dev harnesses (`dev-harness`)
 python/           ctypes bindings over src/ffi.rs, CLI, packaging, tests
-tests/            integration + CLI + real fixtures only
+tests/            integration + CLI + real fixtures; tests/c/smoke.c for the cdylib
 fuzz/             cargo-fuzz crate (nightly; not a workspace member)
 ```
 
@@ -187,8 +188,10 @@ Faster without a crate beats cleaner with a crate.
   no implied NUL — extracted text may contain any byte. A `PdfmdResult`
   owns its buffers through an opaque handle and must be released once
   with `pdfmd_result_free`.
-- `python/pdfmd/_binding.py` mirrors the `#[repr(C)]` structs field for
-  field. Change one side and you must change the other.
+- `include/pdfmd.h` matches the `#[repr(C)]` types in `src/ffi.rs` field
+  for field (including the opaque `owner`). Change one side and you must
+  change the other; the layout test compiles `_Static_assert`s against
+  the header. `python/pdfmd/_binding.py` mirrors the same structs.
 - `python/pdfmd/__main__.py` mirrors the flags in `src/cli.rs` over the
   same library. Add a flag to one and add it to the other, or say in the
   README why it only exists on one side. URL input is the one deliberate
@@ -206,7 +209,7 @@ Faster without a crate beats cleaner with a crate.
 | Unsure where a helper belongs | Put PDF syntax in `src/pdf/`, glyphs/layout in `src/extract/`, Markdown reconstruction in `src/heuristics/`. Shared thread pool stays in `src/util.rs`. |
 | Changing reconstruction of titles | Edit `promote_document_title` in `lib.rs`, not heuristics. |
 | Only the public API or CLI needs a real file | Add to `tests/integration.rs`. Otherwise unit-test beside the code. |
-| Binding another language | Call the C ABI in `src/ffi.rs`. Don't add a binding-generator crate. |
+| Binding another language | Call the C ABI in `src/ffi.rs` (`include/pdfmd.h`). Don't add a binding-generator crate. |
 | Adding to the Python package | Stdlib only, both at build and run time. Test it in `python/tests/`. |
 | Trade-off is speed vs. readability on the hot path | Keep the fast version. Comment *why*. |
 | Cutting a release | Tag `v` plus the `Cargo.toml` version. See `CONTRIBUTING.md`. Do not publish to PyPI. |

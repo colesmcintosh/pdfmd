@@ -118,7 +118,9 @@ print(result.markdown)</code></pre>
       </div>
 
       <div class="panel" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden inert>
-<pre class="code"><code>PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
+<pre class="code"><code>#include "pdfmd.h"
+
+PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r-&gt;error) fwrite(r-&gt;error, 1, r-&gt;error_len, stderr);
 else          fwrite(r-&gt;markdown, 1, r-&gt;markdown_len, stdout);
 pdfmd_result_free(r);</code></pre>

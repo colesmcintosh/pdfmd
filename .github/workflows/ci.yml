@@ -86,6 +86,7 @@ jobs:
           need CONTRIBUTING.md
           need src/lib.rs
           need src/main.rs
+          need include/pdfmd.h
           need Cargo.lock
           forbid '^tests/'
           forbid '^python/'
@@ -192,3 +193,26 @@ jobs:
         run: |
           pdfmd tests/fixtures/sample.pdf -o "$RUNNER_TEMP/out.md"
           head -1 "$RUNNER_TEMP/out.md"
+
+  # `include/pdfmd.h` compiled against the cdylib. Ubuntu runners ship cc
+  # (build-essential); no extra packages, and no new crate dependencies.
+  c-abi:
+    name: c-abi
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked --lib
+      - name: compile and run C smoke
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -I include tests/c/smoke.c \
+            -L target/release -lpdfmd -Wl,-rpath,"$PWD/target/release" \
+            -o "$RUNNER_TEMP/pdfmd-smoke"
+          "$RUNNER_TEMP/pdfmd-smoke" tests/fixtures/sample.pdf > "$RUNNER_TEMP/c-abi.md"
+          test -s "$RUNNER_TEMP/c-abi.md"

@@ -115,7 +115,11 @@ An installed wheel also exposes the `pdfmd` CLI (or `python -m pdfmd` from a che
 
 ### C ABI
 
+The crate package ships [`include/pdfmd.h`](include/pdfmd.h), which matches the `#[repr(C)]` types in `src/ffi.rs`. Link against the `cdylib` (`libpdfmd.so` / `libpdfmd.dylib` / `pdfmd.dll`).
+
 ```c
+#include "pdfmd.h"
+
 PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 if (r->error) fwrite(r->error, 1, r->error_len, stderr);
 else          fwrite(r->markdown, 1, r->markdown_len, stdout);
@@ -127,6 +131,15 @@ pdfmd_result_free(sel);
 ```
 
 All buffers are `(pointer, length)` pairs with no implied NUL; free every result once with `pdfmd_result_free`. `empty_pages` / `empty_page_count` is the same kind of pair: 1-based page numbers that yielded no text, or a null pointer when the count is 0. `page_count` is the document total, including pages skipped by a selection.
+
+[`tests/c/smoke.c`](tests/c/smoke.c) converts `tests/fixtures/sample.pdf` through the cdylib:
+
+```sh
+cargo build --release --lib
+cc -std=c11 -I include tests/c/smoke.c -L target/release -lpdfmd \
+  -Wl,-rpath,$PWD/target/release -o /tmp/pdfmd-smoke
+/tmp/pdfmd-smoke tests/fixtures/sample.pdf
+```
 
 ## Markdown reconstruction
 
@@ -184,7 +197,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-793 Rust tests (646 library unit + 26 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+796 Rust tests (649 library unit + 26 CLI + 38 integration + 65 end-to-end quality + 5 scorer unit tests + 6 workflow policy tests + 7 doctests) plus 45 Python binding tests, at **99.1% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features
@@ -209,7 +222,7 @@ cargo run --release --bin quality --features dev-harness -- eval <pdfs-dir> <ref
 - `src/pdf/` — xref tables/streams, object & object-stream parser, DEFLATE/zlib & stream filters, damaged-file xref repair
 - `src/extract/` — encodings, glyph tables, `ToUnicode` and encoding CMaps, predefined Unicode CJK CMaps, TrueType/CFF font-program maps, font cache, streaming content-stream & Form XObject interpreter, image extraction & PNG encoder, tagged-PDF structure tree
 - `src/heuristics/` — column banding, ruled & borderless GFM tables, headings, lists, emphasis, running-margin stripping
-- `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib`), `std::thread::scope` worker pool
+- `src/lib.rs`, `src/cli.rs`, `src/ffi.rs`, `include/pdfmd.h`, `src/util.rs` — public Rust API, CLI, C ABI (`cdylib` + header), `std::thread::scope` worker pool
 
 ## Limitations
 

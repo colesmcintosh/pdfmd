@@ -8,9 +8,9 @@
 //! headings, lists, emphasis, and URI links. Encrypted PDFs and `LZWDecode` return
 //! [`Error`].
 //!
-//! [`ffi`] exposes the same conversion over a C ABI; the `python/` package
-//! binds it with `ctypes`. Call [`convert_pdf_to_markdown`] with the PDF
-//! bytes; the CLI and Python bindings read files and URLs themselves.
+//! [`ffi`] exposes the same conversion over a C ABI (`include/pdfmd.h`);
+//! the `python/` package binds it with `ctypes`. Call [`convert_pdf_to_markdown`]
+//! with the PDF bytes; the CLI and Python bindings read files and URLs themselves.
 //!
 //! # Example
 //!

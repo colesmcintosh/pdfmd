@@ -3,7 +3,8 @@
 //! The Python package in `python/` binds this with `ctypes`; anything that
 //! can call C can use it too. Keeping the boundary at plain pointers and
 //! lengths is what lets the crate ship bindings without taking on a
-//! binding-generator dependency.
+//! binding-generator dependency. The crate package includes `include/pdfmd.h`,
+//! which must stay in lockstep with the `#[repr(C)]` types in this module.
 //!
 //! Every buffer handed out is `(pointer, length)` — no NUL terminator is
 //! implied, because extracted text may legitimately contain any byte.
@@ -13,6 +14,8 @@
 //! `pdfmd_convert` stays for callers built against the older signature.
 //!
 //! ```c
+//! #include "pdfmd.h"
+//!
 //! PdfmdResult *r = pdfmd_convert(bytes, len, 0, NULL);
 //! if (r->error) { fwrite(r->error, 1, r->error_len, stderr); }
 //! else          { fwrite(r->markdown, 1, r->markdown_len, stdout); }
@@ -267,6 +270,10 @@ fn failure(message: String) -> *mut PdfmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::ErrorKind;
+    use std::mem::{align_of, size_of, MaybeUninit};
+    use std::path::Path;
+    use std::process::Command;
 
     fn fixture() -> Vec<u8> {
         std::fs::read(concat!(
@@ -477,5 +484,332 @@ mod tests {
             assert_eq!(error.unwrap(), "pages is not valid UTF-8");
             pdfmd_result_free(result);
         }
+    }
+
+    fn header_path() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("include/pdfmd.h")
+    }
+
+    fn header_text() -> String {
+        let path = header_path();
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    fn strip_c_comments(src: &str) -> String {
+        let bytes = src.as_bytes();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        let mut in_string = false;
+        while i < bytes.len() {
+            if in_string {
+                out.push(bytes[i] as char);
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    out.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = i.saturating_add(2).min(bytes.len());
+                out.push(' ');
+                continue;
+            }
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        out
+    }
+
+    fn squeezed(src: &str) -> String {
+        let mut out = String::new();
+        for ch in src.chars() {
+            if ch.is_ascii_whitespace() {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn normalize_c_type(ty: &str) -> String {
+        let mut out = String::new();
+        for ch in ty.chars() {
+            if ch.is_ascii_whitespace() {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            } else if ch == '*' {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push('*');
+            } else {
+                out.push(ch);
+            }
+        }
+        out.trim().to_string()
+    }
+
+    fn split_c_decl(line: &str) -> (String, String) {
+        let line = line.trim().trim_end_matches(';').trim();
+        assert!(!line.is_empty(), "empty C declaration");
+        let name_at = line
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_alphanumeric() && *c != '_')
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        let name = line[name_at..].to_string();
+        assert!(!name.is_empty(), "no field name in `{line}`");
+        (name, normalize_c_type(&line[..name_at]))
+    }
+
+    fn typedef_struct_fields(src: &str, name: &str) -> Vec<(String, String)> {
+        let needle = format!("typedef struct {name} {{");
+        let start = src
+            .find(&needle)
+            .unwrap_or_else(|| panic!("include/pdfmd.h is missing `{needle}`"));
+        let rest = &src[start + needle.len()..];
+        let end_tag = format!("}} {name};");
+        let body_end = rest
+            .find(&end_tag)
+            .unwrap_or_else(|| panic!("include/pdfmd.h is missing `{end_tag}`"));
+        rest[..body_end]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(split_c_decl)
+            .collect()
+    }
+
+    /// Byte offset of `$field` in `$ty` without `offset_of!` (Rust 1.77+).
+    macro_rules! field_offset {
+        ($ty:ty, $field:ident) => {{
+            let base = MaybeUninit::<$ty>::uninit();
+            let ptr = base.as_ptr();
+            let field = unsafe { std::ptr::addr_of!((*ptr).$field) };
+            let delta = unsafe { field.cast::<u8>().offset_from(ptr.cast::<u8>()) };
+            usize::try_from(delta).expect("field offset underflow")
+        }};
+    }
+
+    fn image_fields() -> Vec<(&'static str, &'static str, usize)> {
+        vec![
+            (
+                "filename",
+                "const uint8_t *",
+                field_offset!(PdfmdImage, filename),
+            ),
+            (
+                "filename_len",
+                "size_t",
+                field_offset!(PdfmdImage, filename_len),
+            ),
+            ("bytes", "const uint8_t *", field_offset!(PdfmdImage, bytes)),
+            ("bytes_len", "size_t", field_offset!(PdfmdImage, bytes_len)),
+        ]
+    }
+
+    fn result_fields() -> Vec<(&'static str, &'static str, usize)> {
+        vec![
+            (
+                "markdown",
+                "const uint8_t *",
+                field_offset!(PdfmdResult, markdown),
+            ),
+            (
+                "markdown_len",
+                "size_t",
+                field_offset!(PdfmdResult, markdown_len),
+            ),
+            (
+                "images",
+                "const PdfmdImage *",
+                field_offset!(PdfmdResult, images),
+            ),
+            (
+                "image_count",
+                "size_t",
+                field_offset!(PdfmdResult, image_count),
+            ),
+            (
+                "error",
+                "const uint8_t *",
+                field_offset!(PdfmdResult, error),
+            ),
+            ("error_len", "size_t", field_offset!(PdfmdResult, error_len)),
+            ("owner", "void *", field_offset!(PdfmdResult, owner)),
+            (
+                "empty_pages",
+                "const size_t *",
+                field_offset!(PdfmdResult, empty_pages),
+            ),
+            (
+                "empty_page_count",
+                "size_t",
+                field_offset!(PdfmdResult, empty_page_count),
+            ),
+            (
+                "page_count",
+                "size_t",
+                field_offset!(PdfmdResult, page_count),
+            ),
+        ]
+    }
+
+    fn word() -> usize {
+        size_of::<*const u8>()
+    }
+
+    fn assert_header_struct(name: &str, expected: &[(&str, &str, usize)]) {
+        let fields = typedef_struct_fields(&strip_c_comments(&header_text()), name);
+        assert_eq!(
+            fields.len(),
+            expected.len(),
+            "{name}: header has {} fields, Rust ABI has {}",
+            fields.len(),
+            expected.len()
+        );
+        for (i, ((got_name, got_ty), (want_name, want_ty, offset))) in
+            fields.iter().zip(expected).enumerate()
+        {
+            assert_eq!(
+                got_name, want_name,
+                "{name} field {i}: header `{got_name}`, Rust `{want_name}`"
+            );
+            assert_eq!(
+                got_ty, want_ty,
+                "{name}.{want_name}: header type `{got_ty}`, expected `{want_ty}`"
+            );
+            assert_eq!(
+                *offset,
+                i * word(),
+                "{name}.{want_name}: Rust offset {offset}, expected {} (word-packed)",
+                i * word()
+            );
+        }
+    }
+
+    #[test]
+    fn c_header_matches_repr_c_layout() {
+        let w = word();
+        assert_eq!(size_of::<PdfmdImage>(), 4 * w);
+        assert_eq!(align_of::<PdfmdImage>(), align_of::<*const u8>());
+        assert_eq!(size_of::<PdfmdResult>(), 10 * w);
+        assert_eq!(align_of::<PdfmdResult>(), align_of::<*const u8>());
+        assert_header_struct("PdfmdImage", &image_fields());
+        assert_header_struct("PdfmdResult", &result_fields());
+    }
+
+    #[test]
+    fn c_header_declares_the_exported_functions() {
+        let text = squeezed(&strip_c_comments(&header_text()));
+        for proto in [
+            "const char *pdfmd_version(void);",
+            "PdfmdResult *pdfmd_convert( const uint8_t *bytes, size_t len, bool page_breaks, const char *image_dir );",
+            "PdfmdResult *pdfmd_convert_ex( const uint8_t *bytes, size_t len, bool page_breaks, const char *image_dir, const char *pages );",
+            "void pdfmd_result_free(PdfmdResult *result);",
+        ] {
+            let want = squeezed(proto);
+            assert!(
+                text.contains(&want),
+                "include/pdfmd.h is missing `{want}`\n{text}"
+            );
+        }
+    }
+
+    fn cc_or_skip() -> Option<&'static str> {
+        match Command::new("cc").arg("-v").output() {
+            Ok(_) => Some("cc"),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => panic!("could not invoke cc: {e}"),
+        }
+    }
+
+    fn push_layout_asserts(src: &mut String, ty: &str, size: usize, align: usize) {
+        src.push_str(&format!(
+            "_Static_assert(sizeof({ty}) == {size}, \"sizeof {ty}\");\n"
+        ));
+        src.push_str(&format!(
+            "_Static_assert(_Alignof({ty}) == {align}, \"alignof {ty}\");\n"
+        ));
+    }
+
+    #[test]
+    fn c_header_static_asserts_match_rust_offsets() {
+        let Some(cc) = cc_or_skip() else {
+            return;
+        };
+
+        let mut src = String::from("#include \"pdfmd.h\"\n#include <stddef.h>\n\n");
+        push_layout_asserts(
+            &mut src,
+            "PdfmdImage",
+            size_of::<PdfmdImage>(),
+            align_of::<PdfmdImage>(),
+        );
+        for (name, _, offset) in image_fields() {
+            src.push_str(&format!(
+                "_Static_assert(offsetof(PdfmdImage, {name}) == {offset}, \"{name}\");\n"
+            ));
+        }
+        push_layout_asserts(
+            &mut src,
+            "PdfmdResult",
+            size_of::<PdfmdResult>(),
+            align_of::<PdfmdResult>(),
+        );
+        for (name, _, offset) in result_fields() {
+            src.push_str(&format!(
+                "_Static_assert(offsetof(PdfmdResult, {name}) == {offset}, \"{name}\");\n"
+            ));
+        }
+        src.push_str("int pdfmd_abi_layout_ok(void) { return 0; }\n");
+
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pdfmd-c-abi");
+        std::fs::create_dir_all(&dir).unwrap();
+        let c_path = dir.join("abi_layout.c");
+        let o_path = dir.join("abi_layout.o");
+        std::fs::write(&c_path, src).unwrap();
+
+        let include = header_path().parent().expect("include dir").to_owned();
+        let output = Command::new(cc)
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-c"])
+            .arg("-I")
+            .arg(&include)
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&o_path)
+            .output()
+            .unwrap_or_else(|e| panic!("run {cc}: {e}"));
+        assert!(
+            output.status.success(),
+            "{cc} failed to compile the C ABI layout check:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
