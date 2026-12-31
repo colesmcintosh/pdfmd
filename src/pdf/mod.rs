@@ -24,6 +24,30 @@ mod xref;
 
 pub use object::{Dictionary, Object, ObjectId, Stream};
 
+/// Parsers the cargo-fuzz crate calls directly. Compiled only with the
+/// `fuzzing` feature, which the `fuzz/` crate enables.
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_api {
+    /// Decompress a `FlateDecode` payload, including the output-size cap.
+    pub fn deflate_inflate(data: &[u8]) {
+        let _ = super::deflate::inflate_lenient(data);
+    }
+
+    /// Parse object syntax, walk the xref chain, and run the repair scan.
+    pub fn pdf_parse(data: &[u8]) {
+        let mut parser = super::parser::Parser::new(data);
+        let _ = parser.parse_object();
+        let mut parser = super::parser::Parser::new(data);
+        let _ = parser.parse_indirect_object();
+        if let Ok(at) = super::xref::find_startxref(data) {
+            let _ = super::xref::read_xref_chain(data, at);
+        }
+        let _ = super::xref::read_xref_chain(data, 0);
+        let _ = super::repair::scan_xref(data);
+        let _ = super::Document::load(data);
+    }
+}
+
 pub(crate) use filter::collect_filters;
 use filter::decode_filters;
 use object_stream::{object_stream_candidates, parse_object_stream, ObjectStreamEntry};
@@ -1600,5 +1624,18 @@ mod tests {
             Some(9)
         );
         assert_eq!(cache.len(), 3);
+    }
+}
+
+#[cfg(all(test, feature = "fuzzing"))]
+mod fuzz_api_tests {
+    #[test]
+    fn fuzz_api_accepts_empty_and_truncated_input() {
+        super::fuzz_api::deflate_inflate(&[]);
+        super::fuzz_api::deflate_inflate(&[0x78, 0x9C]);
+        super::fuzz_api::pdf_parse(&[]);
+        super::fuzz_api::pdf_parse(b"%PDF-1.4\n");
+        super::fuzz_api::pdf_parse(b"1 0 obj (hi) endobj");
+        super::fuzz_api::pdf_parse(b"<</Type/Catalog>>");
     }
 }

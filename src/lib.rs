@@ -41,8 +41,14 @@ mod pdf;
 mod util;
 
 /// Parser entry points used by the cargo-fuzz crate.
+///
+/// Compiled only with the `fuzzing` feature, which the `fuzz/` crate enables.
+/// Not part of the published API.
 #[cfg(feature = "fuzzing")]
-pub use extract::fuzz_api;
+pub mod fuzz_api {
+    pub use crate::extract::fuzz_api::*;
+    pub use crate::pdf::fuzz_api::*;
+}
 
 pub use extract::ExtractedImage;
 use extract::{extract_document, IMAGE_MARK};
@@ -696,6 +702,27 @@ mod tests {
             compound.contains("[Efficient test-time scaling](https://example.com/p)"),
             "{compound}"
         );
+
+        let mut adjacent = String::from("[ab](https://e.example)[cd](https://e.example)");
+        merge_continued_links(&mut adjacent);
+        assert_eq!(adjacent, "[ab cd](https://e.example)");
+
+        let mut angled =
+            String::from("[docs](<https://example.com/a b>) [more](<https://example.com/a b>)");
+        merge_continued_links(&mut angled);
+        assert_eq!(angled, "[docs more](<https://example.com/a b>)");
+
+        let mut www = String::from("[www.ex.](https://www.ex.com) [com](https://www.ex.com)");
+        merge_continued_links(&mut www);
+        assert_eq!(www, "[www.ex.com](https://www.ex.com)");
+
+        let mut hyphen = String::from("[well-](https://e.example) [known](https://e.example)");
+        merge_continued_links(&mut hyphen);
+        assert_eq!(hyphen, "[wellknown](https://e.example)");
+
+        let mut broken = String::from("see ](not-a-dest");
+        merge_continued_links(&mut broken);
+        assert_eq!(broken, "see ](not-a-dest");
     }
 
     #[test]
