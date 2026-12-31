@@ -2,7 +2,7 @@
 //!
 //! `format_page` keeps the original string-only path (used by unit tests).
 //! `format_pages` consumes positioned spans so convert can recover columns,
-//! font-size headings, tables, and running headers.
+//! font-size headings, tables, TOC entries, and running headers.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,7 @@ mod columns;
 mod escape;
 mod lines;
 mod tables;
+mod toc;
 
 use escape::{escape_inline, escape_paragraph};
 
@@ -273,6 +274,13 @@ fn format_column_text(
     let mut i = 0;
     while i < lines.len() {
         let start_plain = plain_line(&lines[i]);
+        // TOC rows line up like a 2-column table (title | page) and sit
+        // close enough to merge into one paragraph; reconstruct them first.
+        if let Some((n, toc)) = toc::toc_at(&lines, i) {
+            out.push(toc);
+            i += n;
+            continue;
+        }
         // Nested bullets line up like a 2-column table (marker | text, then
         // indented children). List reconstruction owns those blocks.
         if !is_list_starter(&start_plain) {
@@ -316,6 +324,9 @@ fn format_column_text(
             }
             // A quoted Markdown heading line stays on its own.
             if opens_with_hash(&lines[i - 1]) || opens_with_hash(&lines[i]) {
+                break;
+            }
+            if toc::toc_at(&lines, i).is_some() {
                 break;
             }
             if !is_list_starter(&cur_plain) && tables::table_at(&lines, i).is_some() {
@@ -1283,6 +1294,7 @@ fn wrap_linked_runs(spans: &[&Span], mut push: impl FnMut(&mut String, usize, &S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extract::layout::PathRect;
 
     #[test]
     fn named_section_titles_are_headings() {
@@ -1294,8 +1306,20 @@ mod tests {
             format_page("Introduction\n\nBody copy goes here."),
             "# Introduction\n\nBody copy goes here."
         );
+        for title in [
+            "References",
+            "Bibliography",
+            "Conclusion",
+            "Conclusions",
+            "Acknowledgements",
+            "Acknowledgments",
+            "Related Work",
+            "Related Works",
+        ] {
+            let md = format_page(&format!("{title}\n\nBody copy goes here."));
+            assert!(md.starts_with(&format!("## {title}")), "{title} -> {md}");
+        }
     }
-    use crate::extract::layout::PathRect;
 
     fn sp(text: &str, x: f32, y: f32, size: f32) -> Span {
         Span {

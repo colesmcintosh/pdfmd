@@ -568,4 +568,137 @@ mod tests {
         let map = gid_to_unicode(&otto);
         assert_eq!(map.get(&1).map(String::as_str), Some("A"));
     }
+
+    fn pack_cmap(platform: u16, encoding: u16, sub: &[u8]) -> Vec<u8> {
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&platform.to_be_bytes());
+        cmap.extend_from_slice(&encoding.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(sub);
+        pack_sfnt(b"\x00\x01\x00\x00", &[(b"cmap", cmap)])
+    }
+
+    #[test]
+    fn truncated_and_unknown_cmap_subtables_yield_empty_maps() {
+        // Header claims a subtable but the record is cut off.
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&[3, 1]); // truncated record
+        let ttf = pack_sfnt(b"\x00\x01\x00\x00", &[(b"cmap", cmap)]);
+        assert!(gid_to_unicode(&ttf).is_empty());
+
+        // Symbol cmap (platform 3 encoding 0) is skipped.
+        let mut sub = vec![0u8; 262];
+        sub[0..2].copy_from_slice(&0u16.to_be_bytes());
+        sub[6 + 0x41] = 1;
+        assert!(gid_to_unicode(&pack_cmap(3, 0, &sub)).is_empty());
+
+        // Offset past the cmap table.
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&10_000u32.to_be_bytes());
+        let ttf = pack_sfnt(b"\x00\x01\x00\x00", &[(b"cmap", cmap)]);
+        assert!(gid_to_unicode(&ttf).is_empty());
+
+        // Unknown format is ignored rather than parsed as glyphs.
+        let mut sub = Vec::new();
+        sub.extend_from_slice(&99u16.to_be_bytes());
+        sub.extend_from_slice(&[0u8; 8]);
+        assert!(gid_to_unicode(&pack_cmap(3, 1, &sub)).is_empty());
+
+        // Truncated format 0 / 6 / 12 headers.
+        assert!(gid_to_unicode(&pack_cmap(3, 1, &[0, 0, 0, 6])).is_empty());
+        let mut fmt6 = Vec::new();
+        fmt6.extend_from_slice(&6u16.to_be_bytes());
+        fmt6.extend_from_slice(&8u16.to_be_bytes());
+        assert!(gid_to_unicode(&pack_cmap(3, 1, &fmt6)).is_empty());
+        assert!(gid_to_unicode(&pack_cmap(3, 10, &[0, 12, 0, 0])).is_empty());
+    }
+
+    #[test]
+    fn format4_skips_inverted_segments_and_zero_glyph_ids() {
+        // start > end is skipped; a later identity segment still maps A.
+        let mut sub = Vec::new();
+        sub.extend_from_slice(&4u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&6u16.to_be_bytes()); // 3 segments
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0x0020u16.to_be_bytes()); // end 0: inverted
+        sub.extend_from_slice(&0x0041u16.to_be_bytes());
+        sub.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0x0030u16.to_be_bytes()); // start 0 > end
+        sub.extend_from_slice(&0x0041u16.to_be_bytes());
+        sub.extend_from_slice(&0xFFFFu16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&1u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        let map = gid_to_unicode(&pack_cmap(3, 1, &sub));
+        assert_eq!(map.get(&0x41).map(String::as_str), Some("A"));
+        assert!(!map.contains_key(&0x20));
+    }
+
+    #[test]
+    fn format12_skips_inverted_and_oversized_groups() {
+        assert!(gid_to_unicode(&pack_format12(0x50, 0x40, 1)).is_empty());
+        let huge = pack_format12(0, MAX_CMAP_MAPPINGS as u32, 1);
+        assert!(gid_to_unicode(&huge).is_empty());
+    }
+
+    #[test]
+    fn control_codepoints_and_mac_roman_out_of_range_are_dropped() {
+        let ttf = minimal_ttf(&[(0x09, 1), (0x41, 2)]);
+        let map = gid_to_unicode(&ttf);
+        assert!(!map.contains_key(&1));
+        assert_eq!(map.get(&2).map(String::as_str), Some("A"));
+
+        // Mac Roman format 6 with a code above 0xFF cannot be a Mac glyph.
+        let mut sub = Vec::new();
+        sub.extend_from_slice(&6u16.to_be_bytes());
+        sub.extend_from_slice(&14u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0x0100u16.to_be_bytes());
+        sub.extend_from_slice(&1u16.to_be_bytes());
+        sub.extend_from_slice(&3u16.to_be_bytes());
+        assert!(gid_to_unicode(&pack_cmap(1, 0, &sub)).is_empty());
+    }
+
+    #[test]
+    fn later_non_pua_mapping_replaces_an_earlier_pua() {
+        // Unsorted format 4: PUA segment first, then ASCII. A PUA scalar
+        // already stored for the gid must lose to the later ASCII mapping.
+        let mut sub = Vec::new();
+        sub.extend_from_slice(&4u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&6u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        for code in [0xF041u16, 0x0041, 0xFFFF] {
+            sub.extend_from_slice(&code.to_be_bytes());
+        }
+        sub.extend_from_slice(&0u16.to_be_bytes());
+        for code in [0xF041u16, 0x0041, 0xFFFF] {
+            sub.extend_from_slice(&code.to_be_bytes());
+        }
+        for &(code, gid) in &[(0xF041u16, 1u16), (0x0041, 1), (0xFFFF, 0)] {
+            sub.extend_from_slice(&gid.wrapping_sub(code).to_be_bytes());
+        }
+        sub.extend_from_slice(&[0u8; 6]);
+        let map = gid_to_unicode(&pack_cmap(3, 1, &sub));
+        assert_eq!(map.get(&1).map(String::as_str), Some("A"));
+    }
 }

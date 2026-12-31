@@ -469,6 +469,37 @@ mod tests {
     }
 
     #[test]
+    fn rolemap_self_loop_missing_object_and_negative_mcid_are_ignored() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/RoleMap<</Foo/Foo>>/K[6 0 R 99 0 R 7 0 R]>> endobj
+6 0 obj <</Type/StructElem/S/Foo/Pg 3 0 R/K 0>> endobj
+7 0 obj <</Type/StructElem/S/H2/Pg 3 0 R/K<</Type/MCR/Pg 3 0 R/MCID -1>>>> endobj
+";
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        assert!(role_map(&doc).is_empty());
+    }
+
+    #[test]
+    fn mcr_inherits_page_from_parent_and_heading3_names() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/Heading#203/Pg 3 0 R/K<</Type/MCR/MCID 4>>>> endobj
+";
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        assert_eq!(role_map(&doc).get(&(0, 4)), Some(&Role::Heading(3)));
+    }
+
+    #[test]
     fn nested_list_roles_carry_depth() {
         let pdf = b"\
 %PDF-1.4

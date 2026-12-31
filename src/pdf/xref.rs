@@ -565,6 +565,42 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_xrefstm_leaves_classic_entries_when_stream_is_unreadable() {
+        let mut out = BTreeMap::new();
+        out.insert(ObjectId(0, 0), XrefEntry::Free);
+        overlay_xref_stream(b"not a stream", 0, &mut out);
+        assert_eq!(format!("{:?}", out[&ObjectId(0, 0)]), "Free");
+    }
+
+    #[test]
+    fn classic_xref_keeps_the_first_row_when_an_id_repeats() {
+        let body = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj\n";
+        let off = |n: u8| {
+            body.windows(7)
+                .position(|w| w == format!("{n} 0 obj").as_bytes())
+                .unwrap()
+        };
+        let mut pdf = body.to_vec();
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n{o3:010} 00000 n \n4 1\n0000000040 00000 n \n4 1\n0000000099 00000 n \ntrailer <</Size 5/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
+                o1 = off(1),
+                o2 = off(2),
+                o3 = off(3),
+            )
+            .as_bytes(),
+        );
+        let mut entries = BTreeMap::new();
+        let trailer = read_classic_xref(&pdf, xref, &mut entries).unwrap();
+        assert!(trailer.get(b"Root").is_some());
+        assert_eq!(
+            format!("{:?}", entries[&ObjectId(4, 0)]),
+            "Uncompressed { offset: 40 }"
+        );
+    }
+
+    #[test]
     fn hybrid_xrefstm_keeps_a_live_classic_entry() {
         let bytes = xref_stream_pdf(&[(2, 9, 0)], "");
         let mut out = BTreeMap::new();

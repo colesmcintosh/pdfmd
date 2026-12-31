@@ -908,6 +908,15 @@ mod tests {
         // offSize 0 is invalid.
         let bad = [1u8, 0, 4, 1, 0, 1, 0];
         assert!(parse(&bad).is_none());
+        // First offset must be 1.
+        let bad_off = [0u8, 1, 1, 2, 0, 0];
+        assert!(parse_index(&bad_off, 0).is_none());
+        // Unknown Top DICT byte (31 is reserved) fails the parse.
+        assert!(parse_dict(&[31]).is_none());
+        // Empty INDEX (count 0) is valid and consumes two bytes.
+        let (idx, next) = parse_index(&[0, 0], 0).unwrap();
+        assert!(idx.items.is_empty());
+        assert_eq!(next, 2);
     }
 
     #[test]

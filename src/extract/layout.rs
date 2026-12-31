@@ -81,5 +81,12 @@ mod tests {
         assert_eq!(font_style(b"Helv"), (false, false, false));
         assert_eq!(font_style(b"NimbusRomNo9L-Medi"), (true, false, false));
         assert_eq!(font_style(b"NimbusRomNo9L-ReguItal"), (false, true, false));
+        assert_eq!(font_style(b"Arial-Black"), (true, false, false));
+        assert_eq!(font_style(b"Arial-Heavy"), (true, false, false));
+        assert_eq!(font_style(b"Avenir-DemiBold"), (true, false, false));
+        assert_eq!(font_style(b"SourceSans-SemiBold"), (true, false, false));
+        assert_eq!(font_style(b"Consolas"), (false, false, true));
+        assert_eq!(font_style(b"Monaco"), (false, false, true));
+        assert_eq!(font_style(b"LiberationMono"), (false, false, true));
     }
 }
