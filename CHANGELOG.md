@@ -12,7 +12,7 @@ covering changes since `v0.4.1`.
 
 ### Security
 
-- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme.
+- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
 
 ## [0.6.0] - 2026-12-30
 
