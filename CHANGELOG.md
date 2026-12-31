@@ -33,6 +33,7 @@ covering changes since `v0.4.1`.
 ### Internal
 
 - CI runs `actionlint` and `zizmor` on pull requests and pushes to `main`. Both are pinned GitHub release binaries with SHA-256 verification. The job is `actionlint`; it is not a required check.
+- Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`. ([#116](https://github.com/colesmcintosh/pdfmd/pull/116))
 - Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
   version. The job is advisory (`semver-checks`) and does not rename the

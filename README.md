@@ -191,7 +191,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-849 Rust tests (683 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 17 workflow policy tests + 7 doctests) plus 57 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+850 Rust tests (683 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 18 workflow policy tests + 7 doctests) plus 57 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features

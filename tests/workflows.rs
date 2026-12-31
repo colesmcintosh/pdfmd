@@ -392,6 +392,69 @@ fn contributing_documents_the_pinning_policy() {
 }
 
 #[test]
+fn fuzz_workflow_runs_listed_targets_on_a_schedule() {
+    let path = repo_root().join(".github/workflows/fuzz.yml");
+    let text = read(&path);
+    assert!(
+        text.contains("cron:") && text.contains("workflow_dispatch:"),
+        "{}: must run on a weekly cron and workflow_dispatch",
+        path.display()
+    );
+    assert!(
+        text.contains("rustup toolchain install nightly"),
+        "{}: must install nightly",
+        path.display()
+    );
+    assert!(
+        text.contains("CARGO_FUZZ_VERSION:") && text.contains("cargo install cargo-fuzz --version"),
+        "{}: must pin cargo-fuzz with --version",
+        path.display()
+    );
+    assert!(
+        text.contains("cargo fuzz list") || text.contains("cargo +nightly fuzz list"),
+        "{}: must enumerate targets with `cargo fuzz list`",
+        path.display()
+    );
+    assert!(
+        text.contains("-max_total_time="),
+        "{}: each target needs a bounded libFuzzer time",
+        path.display()
+    );
+    assert!(
+        text.contains("timeout-minutes:"),
+        "{}: the job needs a GitHub timeout",
+        path.display()
+    );
+    assert!(
+        text.contains("if: failure()") && text.contains("upload-artifact"),
+        "{}: must upload fuzz/artifacts on failure",
+        path.display()
+    );
+    assert!(
+        text.contains("path: fuzz/artifacts/") || text.contains("path: fuzz/artifacts"),
+        "{}: uploaded path must be the cargo-fuzz artifact directory",
+        path.display()
+    );
+
+    let jobs = job_blocks(&text);
+    let fuzz = jobs
+        .iter()
+        .find(|(name, _)| name == "fuzz")
+        .unwrap_or_else(|| panic!("{}: missing fuzz job", path.display()));
+    assert!(
+        job_permission_entries(&fuzz.1).is_none(),
+        "{}: fuzz job must inherit top-level `contents: read`",
+        path.display()
+    );
+
+    let contributing = read(&repo_root().join("CONTRIBUTING.md"));
+    assert!(
+        contributing.contains("fuzz.yml") && contributing.contains("fuzz-artifacts"),
+        "CONTRIBUTING.md: document how to reproduce a CI crash from the fuzz-artifacts upload"
+    );
+}
+
+#[test]
 fn required_ci_check_names_are_unchanged() {
     // Branch protection matches these `name:` values exactly. Renaming
     // a job silently drops it from the merge gate.
