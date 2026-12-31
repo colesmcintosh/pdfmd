@@ -142,7 +142,10 @@ Faster without a crate beats cleaner with a crate.
   v3 file alone. It does not downgrade a v4 file already in the tree.
   Regenerating with `--ignore-rust-version` bumps the file to v4.
 - URL inputs are fetched by shelling out to `curl` — no HTTP client
-  lives in the crate. Tests that hit URLs skip when `curl` is missing.
+  lives in the crate. Only http/https are allowed, including on
+  redirects (`--proto` / `--proto-redir`), with a redirect cap, a
+  120s timeout, and a 2 GiB `--max-filesize`. Tests that hit URLs skip
+  when `curl` is missing.
 - `LZWDecode` and encrypted PDFs are unsupported by design. Return
   `PdfError` cleanly (`PdfError::Encrypted` for encryption); don't add
   stubs.
@@ -197,7 +200,9 @@ Faster without a crate beats cleaner with a crate.
 - `python/pdfmd/__main__.py` mirrors the flags in `src/cli.rs` over the
   same library. Add a flag to one and add it to the other, or say in the
   README why it only exists on one side. URL input is the one deliberate
-  split: `curl` in Rust, `urllib` in Python.
+  split: `curl` in Rust, `urllib` in Python. Both refuse non-http(s)
+  schemes (including `file://` on redirect) and share the timeout,
+  redirect, and size caps.
 - Coverage under `--all-targets` under-reports `src/ffi.rs`: the cdylib's
   never-executed copy of the exported symbols is merged in. Check the
   module with `cargo llvm-cov --lib`.
