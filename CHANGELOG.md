@@ -27,6 +27,10 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
+  FlateDecode inflater (including the decompressed-size cap), the object /
+  xref / repair parsers, and the content-stream tokenizer. Entry points stay
+  behind the default-off `fuzzing` feature.
 - CI runs `package-cli.sh` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl` on pull requests that touch `.github/scripts/**`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Cargo.toml`, or `src/bin/**`, and on every push to `main`.
 - `x86_64-apple-darwin` stays a cross-compile on `macos-latest` (Apple Silicon, universal SDK, Rosetta 2 for the packager smoke test). GitHub has retired the Intel `macos-13` runners.
 

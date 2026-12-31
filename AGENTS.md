@@ -61,6 +61,9 @@ cargo build --release && \
   python -m unittest discover -s python/tests # Python bindings
 cargo +nightly fuzz run convert -- -max_len=65536 -timeout=5
 cargo +nightly fuzz run sfnt -- -max_len=65536 -timeout=5
+cargo +nightly fuzz run deflate -- -max_len=65536 -timeout=5
+cargo +nightly fuzz run pdf -- -max_len=65536 -timeout=5
+cargo +nightly fuzz run content -- -max_len=65536 -timeout=5
 ```
 
 Run `fmt`, `clippy`, `test --all-targets --all-features`, `test --doc`,
