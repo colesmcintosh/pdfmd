@@ -58,7 +58,7 @@ pdfmd https://example.com/x.pdf             # fetched via `curl` on PATH
 
 The Python CLI (`python -m pdfmd`) uses `urllib` instead of `curl`, with the same scheme, redirect, timeout, and size limits. It also refuses `file://` / `ftp://` redirects and does not install urllib's file or FTP handlers.
 
-Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, and encodes other supported rasters to PNG with the in-crate encoder. That includes DeviceGray, DeviceRGB, and DeviceCMYK at 1, 2, 4, 8, or 16 bits per component (16-bit samples are downsampled to 8), `/Indexed` images with a Gray/RGB/CMYK base (written as palette PNGs), `/ImageMask` 1-bit stencils as grayscale, and `/ICCBased` spaces whose `/N` is 1, 3, or 4. Soft masks and full ICC profiles are skipped. Extraction follows nested Form XObjects and deduplicates shared images by object ID. Markdown image links use `![](DIR/img-NNN.ext)`, or `![](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination.
+Image extraction passes through JPEG (`DCTDecode`) and JPEG 2000 (`JPXDecode`) verbatim, and encodes other supported rasters to PNG with the in-crate encoder. That includes DeviceGray, DeviceRGB, and DeviceCMYK at 1, 2, 4, 8, or 16 bits per component (16-bit samples are downsampled to 8), `/Indexed` images with a Gray/RGB/CMYK base (written as palette PNGs), `/ImageMask` 1-bit stencils as grayscale, and `/ICCBased` spaces whose `/N` is 1, 3, or 4. Soft masks and full ICC profiles are skipped. Extraction follows nested Form XObjects and deduplicates shared images by object ID. Markdown image links use `![alt](DIR/img-NNN.ext)`, or `![alt](<DIR/img-NNN.ext>)` when the path needs a CommonMark angle-bracket destination. `alt` is the tagged-PDF `/Figure` `/Alt` string (or `/Alt` on the marked-content property list), escaped for CommonMark brackets and newlines, and empty when that string is missing.
 
 `--pages` takes a 1-based inclusive selection: a single page (`3`), a closed range (`3-5`), an open-ended range (`7-`), or a comma list (`1,3-5`). Pages outside the document are an error. Unselected pages are skipped before extraction. `empty_pages` still uses original document page numbers. Images from the selected pages are numbered from `img-001`.
 
@@ -191,7 +191,7 @@ hyperfine --warmup 5 --runs 20 -N \
 
 ## Testing & quality
 
-848 Rust tests (683 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 16 workflow policy tests + 7 doctests) plus 63 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
+866 Rust tests (700 library unit + 33 CLI + 39 integration + 65 end-to-end quality + 5 scorer unit tests + 17 workflow policy tests + 7 doctests) plus 63 Python binding tests, at **98.3% line coverage** (`cargo llvm-cov --all-targets --summary-only --ignore-filename-regex 'src/bin/'`). Three additional quality tests are `#[ignore]`d known gaps on the fixtures in [`tests/fixtures/`](tests/fixtures/README.md).
 
 ```sh
 cargo test --all-targets --all-features

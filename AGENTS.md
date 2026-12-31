@@ -175,10 +175,12 @@ Faster without a crate beats cleaner with a crate.
 - Image XObject extraction is pass-through for JPEG / JPEG 2000, plus
   PNG encoding for decoded rasters (Gray/RGB/CMYK, `/Indexed`, 1–16 bit,
   `/ImageMask`). The content extractor emits
-  `\u{0001}filename\u{0001}` sentinels at paint position;
-  `lib::rewrite_image_marks` rewrites them into `![](dir/filename)`,
-  wrapping the destination as `![](<dir/filename>)` when CommonMark
-  cannot parse it bare. Keep both sides in sync.
+  `\u{0001}filename\u{0001}` sentinels at paint position, or
+  `\u{0001}filename\u{0002}alt\u{0001}` when a tagged-PDF `/Alt` is
+  present; `lib::rewrite_image_marks` rewrites them into
+  `![alt](dir/filename)`, wrapping the destination as
+  `![alt](<dir/filename>)` when CommonMark cannot parse it bare. Keep
+  both sides in sync.
 - The first paragraph is promoted to `# H1` in
   `lib::promote_document_title`, not in `heuristics.rs`. Leave it there.
 - `src/bin/profile.rs`, `src/bin/opendataloader.rs`, and `src/bin/quality.rs`

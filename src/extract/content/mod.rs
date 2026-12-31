@@ -50,9 +50,11 @@ struct FormContext<'a, 'fonts> {
 }
 
 /// Sentinel that wraps image-reference filenames in the extracted text.
-/// The markdown layer rewrites `\u{0001}NAME\u{0001}` into `![](DIR/NAME)`.
+/// The markdown layer rewrites `\u{0001}NAME\u{0001}` into `![alt](DIR/NAME)`.
 /// Chosen because `\u{0001}` never appears in normal PDF text content.
 pub(crate) const IMAGE_MARK: char = '\u{0001}';
+/// Separates an optional alt string from the filename inside an image sentinel.
+pub(crate) const IMAGE_ALT_MARK: char = '\u{0002}';
 
 /// Threshold below which a positive `TJ` displacement is treated as kerning
 /// rather than a word-break. PDF expresses these values in thousandths of
@@ -151,6 +153,8 @@ struct PageBuilder {
     /// Innermost `/ActualText` replacements currently covering painted glyphs.
     actual_text_stack: Vec<Option<String>>,
     actual_text_depth: usize,
+    /// `/Alt` from enclosing marked-content property lists (`None` = inherit).
+    alt_stack: Vec<Option<String>>,
     actual_origin: Option<(f32, f32, f32)>,
     scratch: String,
     keep_text: bool,
@@ -188,6 +192,7 @@ impl PageBuilder {
             mcid_stack: Vec::new(),
             actual_text_stack: Vec::new(),
             actual_text_depth: 0,
+            alt_stack: Vec::new(),
             actual_origin: None,
             scratch: String::new(),
             keep_text,
@@ -201,6 +206,10 @@ impl PageBuilder {
 
     fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         self.ctm.apply(x, y)
+    }
+
+    fn current_alt(&self) -> Option<String> {
+        self.alt_stack.iter().rev().find_map(|a| a.clone())
     }
 
     fn push_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
@@ -379,9 +388,11 @@ fn extract_content_into<'fonts>(
                         page.actual_text_depth = page.actual_text_depth.saturating_add(1);
                     }
                     page.actual_text_stack.push(actual);
+                    page.alt_stack.push(parser.pending_alt.take());
                 } else if op == b"BMC" {
                     page.mcid_stack.push(page.mcid);
                     page.actual_text_stack.push(None);
+                    page.alt_stack.push(None);
                 } else if op == b"EMC" {
                     if let Some(Some(text)) = page.actual_text_stack.pop() {
                         page.actual_text_depth = page.actual_text_depth.saturating_sub(1);
@@ -389,6 +400,7 @@ fn extract_content_into<'fonts>(
                             emit_actual_text(state, page, &text);
                         }
                     }
+                    page.alt_stack.pop();
                     page.mcid = page.mcid_stack.pop().flatten();
                 }
                 let charge_output = form_execution.is_nested();
@@ -815,6 +827,7 @@ fn emit_image_marker(
         mono: false,
         kind: SpanKind::Image,
         mcid: page.mcid,
+        alt: page.current_alt(),
         space_before: false,
         uri: None,
     });
@@ -992,6 +1005,7 @@ fn emit(state: &mut TextState<'_>, bytes: &[u8], page: &mut PageBuilder) {
         mono: state.mono,
         kind: SpanKind::Text,
         mcid: page.mcid,
+        alt: None,
         space_before: space,
         uri: None,
     });
@@ -1088,6 +1102,7 @@ fn emit_actual_text(state: &mut TextState<'_>, page: &mut PageBuilder, text: &st
         mono: state.mono,
         kind: SpanKind::Text,
         mcid: page.mcid,
+        alt: None,
         space_before: added_space,
         uri: None,
     });
@@ -2223,6 +2238,77 @@ ET
         .0;
         assert_eq!(layout.spans[0].text, "Hi");
         assert_eq!(layout.spans[0].mcid, Some(3));
+    }
+
+    #[test]
+    fn bdc_alt_attaches_to_image_span() {
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let image_id = ObjectId(4, 0);
+        let xobjects = HashMap::from([(b"Im1".to_vec(), image_id)]);
+        let images = HashMap::from([(image_id, "img-001.jpg")]);
+        let layout = extract_page_layout(
+            b"/Figure << /Alt (a cat) /MCID 0 >> BDC /Im1 Do EMC",
+            &fonts,
+            &xobjects,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
+                geom: PageGeom::upright(),
+            },
+            false,
+        )
+        .0;
+        assert_eq!(layout.spans.len(), 1);
+        assert_eq!(layout.spans[0].kind, SpanKind::Image);
+        assert_eq!(layout.spans[0].mcid, Some(0));
+        assert_eq!(layout.spans[0].alt.as_deref(), Some("a cat"));
+    }
+
+    #[test]
+    fn nested_bdc_alt_inherits_unless_inner_sets_one() {
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let forms = HashMap::new();
+        let form_fonts = HashMap::new();
+        let image_id = ObjectId(4, 0);
+        let xobjects = HashMap::from([(b"Im1".to_vec(), image_id)]);
+        let images = HashMap::from([(image_id, "img-001.jpg")]);
+        let inherited = extract_page_layout(
+            b"/Figure << /Alt (outer) >> BDC /Span << /MCID 1 >> BDC /Im1 Do EMC EMC",
+            &fonts,
+            &xobjects,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
+                geom: PageGeom::upright(),
+            },
+            false,
+        )
+        .0;
+        assert_eq!(inherited.spans[0].alt.as_deref(), Some("outer"));
+
+        let inner = extract_page_layout(
+            b"/Figure << /Alt (outer) >> BDC /Span << /Alt (inner) >> BDC /Im1 Do EMC EMC",
+            &fonts,
+            &xobjects,
+            &LayoutForms {
+                xobjects: &forms,
+                fonts: &form_fonts,
+                images: &images,
+                link_rects: &[],
+                geom: PageGeom::upright(),
+            },
+            false,
+        )
+        .0;
+        assert_eq!(inner.spans[0].alt.as_deref(), Some("inner"));
     }
 
     #[test]

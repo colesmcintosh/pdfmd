@@ -55,9 +55,12 @@ python -m unittest discover -s python/tests
 - Scanned and image-only pages have no text layer. Do not add an OCR
   crate. `ConvertResult::empty_pages` reports them; the CLI warns.
 - Title promotion lives in `lib::promote_document_title`, not heuristics.
-- Image sentinels (`\u{0001}filename\u{0001}`) and
+- Image sentinels (`\u{0001}filename\u{0001}`, or
+  `\u{0001}filename\u{0002}alt\u{0001}` when `/Alt` is present) and
   `lib::rewrite_image_marks` must stay in sync. Destinations that
-  CommonMark cannot parse bare are wrapped in angle brackets.
+  CommonMark cannot parse bare are wrapped in angle brackets. Tagged-PDF
+  `/Figure` `/Alt` (and marked-content `/Alt`) becomes the Markdown alt
+  text; missing or empty `/Alt` stays `![](...)`.
 - Bindings go through the C ABI in `src/ffi.rs`. No PyO3, no maturin —
   `python/` is `ctypes` and stdlib only, on both sides.
 - `src/bin/*` is profiling / comparison only, behind `--features

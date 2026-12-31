@@ -1,5 +1,6 @@
 //! Guard the GitHub Actions supply-chain policy: SHA pins, Dependabot
-//! coverage for those pins, and least-privilege workflow tokens.
+//! coverage for Action pins, the fuzz crate, and the Python build-system,
+//! and least-privilege workflow tokens.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -203,6 +204,74 @@ fn job_permission_entries(job_body: &str) -> Option<Vec<String>> {
     None
 }
 
+struct DependabotUpdate {
+    ecosystem: String,
+    directory: String,
+    interval: Option<String>,
+    has_groups: bool,
+}
+
+fn yaml_scalar(value: &str) -> String {
+    let value = match value.split_once(" #") {
+        Some((before, _)) => before.trim(),
+        None => value.trim(),
+    };
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        value[1..value.len() - 1].to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn dependabot_updates(text: &str) -> Vec<DependabotUpdate> {
+    let mut updates = Vec::new();
+    let mut current: Option<DependabotUpdate> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- package-ecosystem:") {
+            if let Some(prev) = current.take() {
+                updates.push(prev);
+            }
+            current = Some(DependabotUpdate {
+                ecosystem: yaml_scalar(rest),
+                directory: String::new(),
+                interval: None,
+                has_groups: false,
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        if let Some(rest) = trimmed.strip_prefix("directory:") {
+            entry.directory = yaml_scalar(rest);
+        } else if let Some(rest) = trimmed.strip_prefix("interval:") {
+            entry.interval = Some(yaml_scalar(rest));
+        } else if trimmed.starts_with("groups:") {
+            entry.has_groups = true;
+        }
+    }
+    if let Some(prev) = current {
+        updates.push(prev);
+    }
+    updates
+}
+
+fn dependabot_dir(root: &Path, directory: &str) -> PathBuf {
+    if directory == "/" {
+        root.to_path_buf()
+    } else {
+        root.join(directory.trim_start_matches('/'))
+    }
+}
+
 #[test]
 fn third_party_actions_are_pinned_to_full_commit_shas() {
     for path in workflow_files() {
@@ -330,17 +399,118 @@ fn release_publish_job_stays_read_only() {
 }
 
 #[test]
-fn dependabot_covers_github_actions() {
-    let path = repo_root().join(".github/dependabot.yml");
-    let text = read(&path);
+fn dependabot_update_parser_reads_ecosystem_directory_and_groups() {
+    let text = "\
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    groups:
+      fuzz:
+        patterns:
+          - \"*\"
+";
+    let updates = dependabot_updates(text);
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].ecosystem, "github-actions");
+    assert_eq!(updates[0].directory, "/");
+    assert_eq!(updates[0].interval.as_deref(), Some("weekly"));
+    assert!(!updates[0].has_groups);
+    assert_eq!(updates[1].ecosystem, "cargo");
+    assert_eq!(updates[1].directory, "/fuzz");
+    assert!(updates[1].has_groups);
+}
+
+#[test]
+fn dependabot_covers_actions_fuzz_and_python() {
+    let root = repo_root();
+    let path = root.join(".github/dependabot.yml");
+    let updates = dependabot_updates(&read(&path));
     assert!(
-        text.contains("package-ecosystem: github-actions"),
-        "{}: Dependabot must watch the github-actions ecosystem so SHA pins get updates",
+        !updates.is_empty(),
+        "{}: expected at least one Dependabot update entry",
         path.display()
     );
+
+    for update in &updates {
+        assert!(
+            !update.ecosystem.is_empty() && !update.directory.is_empty(),
+            "{}: each update needs package-ecosystem and directory, got `{}` at `{}`",
+            path.display(),
+            update.ecosystem,
+            update.directory
+        );
+        let dir = dependabot_dir(&root, &update.directory);
+        assert!(
+            dir.is_dir(),
+            "{}: directory `{}` for `{}` does not exist at {}",
+            path.display(),
+            update.directory,
+            update.ecosystem,
+            dir.display()
+        );
+        match update.ecosystem.as_str() {
+            "github-actions" => assert!(
+                dir.join(".github/workflows").is_dir(),
+                "{}: github-actions at `{}` must see workflow files",
+                path.display(),
+                update.directory
+            ),
+            "cargo" => assert!(
+                dir.join("Cargo.toml").is_file(),
+                "{}: cargo at `{}` must point at a Cargo.toml",
+                path.display(),
+                update.directory
+            ),
+            "pip" => assert!(
+                dir.join("pyproject.toml").is_file(),
+                "{}: pip at `{}` must point at a pyproject.toml",
+                path.display(),
+                update.directory
+            ),
+            _ => {}
+        }
+    }
+
+    let required = [
+        ("github-actions", "/"),
+        ("cargo", "/fuzz"),
+        ("pip", "/python"),
+    ];
+    for (ecosystem, directory) in required {
+        let update = updates
+            .iter()
+            .find(|u| u.ecosystem == ecosystem && u.directory == directory)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: Dependabot must watch `{ecosystem}` at `{directory}`",
+                    path.display()
+                )
+            });
+        assert_eq!(
+            update.interval.as_deref(),
+            Some("weekly"),
+            "{}: `{ecosystem}` at `{directory}` must stay on a weekly schedule",
+            path.display()
+        );
+        assert!(
+            update.has_groups,
+            "{}: `{ecosystem}` at `{directory}` must group updates",
+            path.display()
+        );
+    }
+
     assert!(
-        text.contains("directory: /"),
-        "{}: github-actions updates must use directory `/`",
+        updates
+            .iter()
+            .all(|u| !(u.ecosystem == "cargo" && u.directory == "/")),
+        "{}: root cargo is not useful — `[dependencies]` is empty",
         path.display()
     );
 }
@@ -352,6 +522,11 @@ fn contributing_documents_the_pinning_policy() {
     assert!(
         text.contains("full commit SHA") && text.contains("# vX.Y.Z"),
         "{}: document that Actions are pinned to a full commit SHA with a `# vX.Y.Z` comment",
+        path.display()
+    );
+    assert!(
+        text.contains("/fuzz") && text.contains("/python"),
+        "{}: document Dependabot cargo `/fuzz` and pip `/python` coverage",
         path.display()
     );
 }
