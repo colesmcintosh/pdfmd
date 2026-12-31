@@ -577,6 +577,19 @@ mod tests {
     }
 
     #[test]
+    fn execute_rejects_malformed_and_out_of_range_pages() {
+        let mut bad = cli(fixture(), None, None);
+        bad.pages = Some("nope".into());
+        let err = execute(bad).unwrap_err();
+        assert!(err.contains("pages:"), "{err}");
+
+        let mut oob = cli(fixture(), None, None);
+        oob.pages = Some("999".into());
+        let err = execute(oob).unwrap_err();
+        assert!(err.contains("out of range"), "{err}");
+    }
+
+    #[test]
     fn empty_page_warning_is_quiet_when_every_page_has_text() {
         assert_eq!(empty_page_warning(&[]), None);
     }

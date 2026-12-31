@@ -255,6 +255,23 @@ mod tests {
     }
 
     #[test]
+    fn named_section_maps_title_case_back_matter() {
+        assert_eq!(named_section("References"), Some(2));
+        assert_eq!(named_section("Bibliography"), Some(2));
+        assert_eq!(named_section("Conclusion"), Some(2));
+        assert_eq!(named_section("Related Work"), Some(2));
+        assert_eq!(named_section("ABSTRACT"), None);
+        assert_eq!(named_section("References cited"), None);
+    }
+
+    #[test]
+    fn all_caps_heading_rejects_a_long_word_run() {
+        let line = "ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN";
+        assert!(!is_all_caps_heading(line));
+        assert!(heading_level(line).is_none());
+    }
+
+    #[test]
     fn caption_prefixes_require_a_number_and_separator() {
         assert!(is_caption_line("Table 7: NER results"));
         assert!(is_caption_line("Figure 1: Overview"));
