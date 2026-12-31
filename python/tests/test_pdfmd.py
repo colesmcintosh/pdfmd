@@ -212,6 +212,16 @@ class CommandLineTests(unittest.TestCase):
         _, markdown, _ = self.run_cli(str(FIXTURE), "--page-breaks")
         self.assertIn("\n---\n", markdown)
 
+    def test_malformed_pages_fail_without_markdown(self) -> None:
+        for spec in ("0", "3-1", "abc", "", "1,,3"):
+            with self.subTest(pages=spec):
+                code, stdout, stderr = self.run_cli(
+                    "-", "--pages", spec, stdin=_text_then_blank_pdf()
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout, "")
+                self.assertTrue(stderr.strip())
+
     def test_pages_flag_selects_a_subset(self) -> None:
         code, markdown, stderr = self.run_cli(
             "-", "--pages", "1", stdin=_text_then_blank_pdf()
