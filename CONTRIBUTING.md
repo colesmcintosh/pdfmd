@@ -97,6 +97,47 @@ are grouped on a weekly schedule. There is no root `cargo` entry:
 Workflows default to `permissions: contents: read`; grant a wider token
 only on the job that needs it.
 
+Pull requests also run `cargo-semver-checks` against the latest `pdfmd`
+on crates.io. The job is `semver-checks`; it is not a required check.
+Do not rename `lint`, `test (ubuntu-latest)`, `python (3.11)`, or
+`python (3.13)` — those names are the merge gate. The tool is a pinned
+prebuilt binary with a SHA-256 check in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+(`CARGO_SEMVER_CHECKS_VERSION` / `CARGO_SEMVER_CHECKS_SHA256`). Dependabot
+does not bump that pin; when a newer rustc needs a newer tool, update
+both the version and the checksum together.
+
+## API compatibility
+
+`cargo-semver-checks` sees the public Rust surface:
+`convert_pdf_to_markdown`, `ConvertOptions`, `ConvertResult`,
+`ExtractedImage`, `Error` / `PdfError`, and `ffi`. It uses default
+features, so the `fuzzing` entry points are not part of the comparison.
+It does not cover the Python package or C ABI field offsets; those stay
+on the python job and the `repr(C)` append rule.
+
+When the job fails:
+
+1. **Unintentional.** Revert the public-API change. A new field on a
+   public struct, a new `PdfError` variant, or a rename that downstream
+   matches on is a break.
+2. **Intentional.** Bump `version` in `Cargo.toml` in the same PR (the
+   Python package reads that field). Do not pass `--release-type` or
+   change the crates.io baseline to silence it.
+
+While the crate is `0.y.z`, Cargo treats a minor bump as breaking and a
+patch bump as additive:
+
+| Change | `0.y.z` bump | After 1.0 |
+| --- | --- | --- |
+| Breaking (new public field or `PdfError` variant, removed item, signature change) | `0.(y+1).0` | major |
+| Additive public API (new function or type that existing code can ignore) | `0.y.(z+1)` | minor |
+| Bugfix with no API change | `0.y.(z+1)` | patch |
+
+Record the break or addition in `CHANGELOG.md`. After the bump, the same
+PR should go green because the version delta allows the change. Then tag
+and publish so crates.io matches, as in [Releasing](#releasing).
+
 ## Releasing
 
 Releases are git tags. [`.github/workflows/release.yml`](.github/workflows/release.yml)
@@ -109,7 +150,9 @@ commit, not from `main` after the fact.
 Bump `version` and tag the new value.
 
 1. Bump `version` in `Cargo.toml`. The Python package reads that field;
-   do not keep a second copy.
+   do not keep a second copy. If `semver-checks` reported a break or an
+   addition, that bump must follow the [API compatibility](#api-compatibility)
+   table.
 2. Open a PR and merge it to `main`. `cargo package --locked` in CI
    checks the crate tarball. `cargo publish --dry-run --locked` is the
    same check plus the registry, and it starts failing once that exact
