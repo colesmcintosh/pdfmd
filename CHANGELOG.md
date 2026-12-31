@@ -12,7 +12,7 @@ covering changes since `v0.4.1`.
 
 ### Added
 
-- A hand-written `include/pdfmd.h` matching the C ABI in `src/ffi.rs`, shipped in the crate package. A layout test parses the header and compiles `_Static_assert`s against `size_of` / `align_of` / field offsets. CI on Ubuntu builds `tests/c/smoke.c` and converts `tests/fixtures/sample.pdf` through the cdylib.
+- A hand-written `include/pdfmd.h` matching the C ABI in `src/ffi.rs`, shipped in the crate package. A layout test parses the header and compiles `_Static_assert`s against `size_of` / `align_of` / field offsets. CI on Ubuntu builds `tests/c/smoke.c` and converts `tests/fixtures/sample.pdf` through the cdylib. ([#122](https://github.com/colesmcintosh/pdfmd/pull/122))
 
 ## [0.6.0] - 2026-12-30
 
