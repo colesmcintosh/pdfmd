@@ -1464,6 +1464,52 @@ ET
     }
 
     #[test]
+    fn extract_keeps_tr3_text_painted_over_an_image() {
+        // Acrobat / ocrmypdf write the OCR layer as `3 Tr` (invisible).
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let mut images = PageImages::new();
+        images.insert(b"Im1".to_vec(), "img-001.jpg");
+        let stream = b"/Im1 Do BT 3 Tr /F1 12 Tf 1 0 0 1 72 100 Tm (OCR layer) Tj ET";
+        let out = extract_page_text(stream, &fonts, &images);
+        assert!(out.contains("OCR layer"), "{out}");
+        assert!(out.contains("img-001.jpg"), "{out}");
+    }
+
+    #[test]
+    fn extract_keeps_tr7_clip_text() {
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let images = PageImages::new();
+        let stream = b"BT 7 Tr /F1 12 Tf 1 0 0 1 72 100 Tm (Clip text) Tj ET";
+        let out = extract_page_text(stream, &fonts, &images);
+        assert_eq!(out, "Clip text");
+    }
+
+    #[test]
+    fn extract_joins_tr3_words_placed_with_one_tm_each() {
+        let font = PdfFont::default();
+        let fonts = font_map(&font);
+        let images = PageImages::new();
+        let stream = b"\
+BT
+3 Tr
+/F1 12 Tf
+1 0 0 1 72 100 Tm
+(Hello) Tj
+1 0 0 1 110 100 Tm
+(world) Tj
+1 0 0 1 72 80 Tm
+(from) Tj
+1 0 0 1 100 80 Tm
+(OCR) Tj
+ET
+";
+        let out = extract_page_text(stream, &fonts, &images);
+        assert_eq!(out, "Hello world\nfrom OCR");
+    }
+
+    #[test]
     fn unknown_xobject_names_are_ignored() {
         let font = PdfFont::default();
         let fonts = font_map(&font);

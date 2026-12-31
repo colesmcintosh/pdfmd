@@ -14,6 +14,10 @@ covering changes since `v0.4.1`.
 
 - Tagged-PDF `/Figure` `/Alt` (and marked-content `/Alt` property lists) is emitted as Markdown image alt text. `[` / `]` and newlines in that string are escaped so the link stays a single CommonMark image. Missing or empty `/Alt` still produces `![](dir/file)`. A figure that paints several images shares one alt. Untagged PDFs are unchanged.
 
+### Changed
+
+- README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
+
 ### Fixed
 
 - Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
@@ -32,6 +36,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
   version. The job is advisory (`semver-checks`) and does not rename the
   required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
