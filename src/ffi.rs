@@ -89,7 +89,7 @@ pub extern "C" fn pdfmd_version() -> *const c_char {
 ///
 /// `page_breaks` mirrors [`ConvertOptions::include_page_breaks`]. `image_dir`
 /// is either null (images ignored) or a NUL-terminated UTF-8 path used as the
-/// prefix of the `![](dir/file)` links (escaped when CommonMark requires it);
+/// prefix of the `![alt](dir/file)` links (escaped when CommonMark requires it);
 /// the images themselves come back in the result for the caller to write.
 ///
 /// Never returns null. The result must be released with

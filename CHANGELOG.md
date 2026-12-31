@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Tagged-PDF `/Figure` `/Alt` (and marked-content `/Alt` property lists) is emitted as Markdown image alt text. `[` / `]` and newlines in that string are escaped so the link stays a single CommonMark image. Missing or empty `/Alt` still produces `![](dir/file)`. A figure that paints several images shares one alt. Untagged PDFs are unchanged.
+
 ### Changed
 
 - README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
