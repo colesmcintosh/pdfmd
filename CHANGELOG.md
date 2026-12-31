@@ -14,6 +14,15 @@ covering changes since `v0.4.1`.
 
 - Untagged PDFs recover heading levels from the document outline (`/Outlines` bookmarks) when a page line matches an outline title (normalized whitespace and case). The outline is parsed once per document, with bounds on depth and item count, and is cycle-safe. Destination pages are resolved when cheap (`/Dest` arrays, `/GoTo` actions, catalog `/Dests`, and the `/Names` `/Dests` name tree). Tagged PDFs that already expose structure-tree heading roles are unchanged.
 
+### Fixed
+
+- The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
+
+### Internal
+
+- CI runs `package-cli.sh` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl` on pull requests that touch `.github/scripts/**`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Cargo.toml`, or `src/bin/**`, and on every push to `main`.
+- `x86_64-apple-darwin` stays a cross-compile on `macos-latest` (Apple Silicon, universal SDK, Rosetta 2 for the packager smoke test). GitHub has retired the Intel `macos-13` runners.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
