@@ -26,8 +26,15 @@ covering changes since `v0.4.1`.
   text that also sits inside a tighter annotation.
 - The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
 
+### Security
+
+- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
+
 ### Internal
 
+- Pull requests run `cargo-semver-checks` against the latest crates.io
+  version. The job is advisory (`semver-checks`) and does not rename the
+  required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
 - The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
   FlateDecode inflater (including the decompressed-size cap), the object /
   xref / repair parsers, and the content-stream tokenizer. Entry points stay
