@@ -15,6 +15,10 @@ covering changes since `v0.4.1`.
 - Hostile PDFs can no longer size allocations from declared counts that exceed the bytes actually present. Xref stream `/W` field widths are capped (ISO byte counts, not gigabyte slices), `/Size` and `/Index` must fit in `u32` and a subsection cannot request more rows than the payload holds, image `/Width`/`/Height` are refused before raster decode (65536 per side, 64 megapixels), and a PNG predictor with fewer than one scanline no longer allocates a 128 MiB previous row from `/Columns`. Classic xref subsection counts, object-stream `/N`/`/First`, CMap `beginbfrange`/`begincidrange` spans, CID `/W` ranges, and dictionary entry counts were already bounded; each site now has a hand-built PDF regression test.
 - CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
 
+### Changed
+
+- README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
+
 ### Fixed
 
 - Table-of-contents pages that use dot leaders (`1 Introduction ........ 3`), right-aligned page numbers, nested indentation, or wrapped titles no longer merge into one paragraph, keep a run of dots, or become a borderless GFM table. Each entry is one line with the leaders removed, leaving the title and page number.
@@ -29,6 +33,7 @@ covering changes since `v0.4.1`.
 
 ### Internal
 
+- Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
   version. The job is advisory (`semver-checks`) and does not rename the
   required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
