@@ -45,7 +45,7 @@ mod util;
 pub use extract::fuzz_api;
 
 pub use extract::ExtractedImage;
-use extract::{extract_document, IMAGE_MARK};
+use extract::{extract_document, IMAGE_ALT_MARK, IMAGE_MARK};
 pub use pdf::PdfError;
 
 use heuristics::format_pages_with_indices;
@@ -87,10 +87,12 @@ pub struct ConvertOptions<'a> {
     /// Insert a `---` horizontal rule between pages.
     pub include_page_breaks: bool,
     /// If `Some`, supported image XObjects are extracted and referenced in the markdown as
-    /// `![](DIR/img-NNN.ext)`, where `DIR` is the value provided here. Destinations
+    /// `![alt](DIR/img-NNN.ext)`, where `DIR` is the value provided here. `alt` is the
+    /// tagged-PDF `/Alt` string when a `/Figure` (or marked-content property
+    /// list) supplies one, otherwise empty. Destinations
     /// that CommonMark cannot parse bare — spaces, unbalanced parentheses,
     /// `<`/`>`, backslash escapes, or line endings — are wrapped as
-    /// `![](<DIR/img-NNN.ext>)`. If `None`, images are ignored.
+    /// `![alt](<DIR/img-NNN.ext>)`. If `None`, images are ignored.
     pub image_dir: Option<&'a str>,
     /// 1-based inclusive page selection, or `None` to convert every page.
     ///
@@ -194,7 +196,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The first paragraph is promoted to `#` when it is a single line and not
 /// already a heading or image. With [`ConvertOptions::image_dir`] set,
 /// supported image XObjects are returned in [`ConvertResult::images`] and
-/// referenced inline as `![](dir/filename)`, with the destination escaped
+/// referenced inline as `![alt](dir/filename)`, with tagged-PDF `/Alt` as
+/// the alt text when present and the destination escaped
 /// when CommonMark requires it. Pages with no text layer are
 /// listed in [`ConvertResult::empty_pages`] and contribute no text.
 /// [`ConvertOptions::pages`] limits conversion to a 1-based selection;
@@ -304,7 +307,8 @@ fn ensure_trailing_newline(s: &mut String) {
 }
 
 /// Rewrite each `\u{0001}filename\u{0001}` sentinel emitted by the content
-/// extractor into a Markdown image reference.
+/// extractor into a Markdown image reference. An optional alt string is
+/// `\u{0001}filename\u{0002}alt\u{0001}`.
 fn rewrite_image_marks(markdown: &mut String, dir: &str) {
     if !markdown.contains(IMAGE_MARK) {
         return;
@@ -321,8 +325,14 @@ fn rewrite_image_marks(markdown: &mut String, dir: &str) {
             rest = "";
             break;
         };
-        let filename = &after_open[..end];
-        out.push_str("![](");
+        let payload = &after_open[..end];
+        let (filename, alt) = match payload.find(IMAGE_ALT_MARK) {
+            Some(i) => (&payload[..i], &payload[i + IMAGE_ALT_MARK.len_utf8()..]),
+            None => (payload, ""),
+        };
+        out.push_str("![");
+        out.push_str(&markdown_image_alt(alt));
+        out.push_str("](");
         out.push_str(&markdown_link_destination(&format!(
             "{trimmed_dir}/{filename}"
         )));
@@ -340,6 +350,30 @@ pub(crate) fn markdown_link(label: &str, dest: &str) -> String {
         markdown_link_label(label),
         markdown_link_destination(dest)
     )
+}
+
+/// Escape image alt text so it is a single-line CommonMark link label.
+fn markdown_image_alt(alt: &str) -> String {
+    if alt.is_empty() {
+        return String::new();
+    }
+    let mut buf = String::with_capacity(alt.len());
+    let mut chars = alt.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            buf.push(' ');
+            continue;
+        }
+        if c == '\n' {
+            buf.push(' ');
+            continue;
+        }
+        buf.push(c);
+    }
+    markdown_link_label(&buf)
 }
 
 fn markdown_link_label(label: &str) -> String {
@@ -652,6 +686,27 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_image_marks_uses_alt_after_stx_separator() {
+        let mut s = format!(
+            "{mark}img-001.jpg{alt}a cat{mark}",
+            mark = IMAGE_MARK,
+            alt = IMAGE_ALT_MARK
+        );
+        rewrite_image_marks(&mut s, "figs");
+        assert_eq!(s, "![a cat](figs/img-001.jpg)");
+    }
+
+    #[test]
+    fn markdown_image_alt_escapes_brackets_and_newlines() {
+        assert_eq!(markdown_image_alt(""), "");
+        assert_eq!(markdown_image_alt("a cat"), "a cat");
+        assert_eq!(markdown_image_alt("see [fig]"), "see \\[fig\\]");
+        assert_eq!(markdown_image_alt("line1\nline2"), "line1 line2");
+        assert_eq!(markdown_image_alt("line1\r\nline2"), "line1 line2");
+        assert_eq!(markdown_image_alt("line1\rline2"), "line1 line2");
+    }
+
+    #[test]
     fn markdown_link_escapes_label_and_destination() {
         assert_eq!(
             markdown_link("docs", "https://example.com"),
@@ -932,6 +987,187 @@ mod tests {
         )
         .unwrap();
         assert!(spaced.markdown.contains("![](<my figures/img-001.jpg>)"));
+    }
+
+    fn convert_images(bytes: &[u8]) -> ConvertResult {
+        convert_pdf_to_markdown(
+            bytes,
+            &ConvertOptions {
+                include_page_breaks: false,
+                image_dir: Some("figs"),
+                pages: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn pdf_literal(s: &str) -> String {
+        let mut out = String::from("(");
+        for c in s.chars() {
+            match c {
+                '(' | ')' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
+            }
+        }
+        out.push(')');
+        out
+    }
+
+    /// One-page tagged PDF that paints `n` JPEG XObjects inside `/Figure`
+    /// marked content. `struct_alt` is `None` to omit `/Alt`, `Some("")` for
+    /// an empty string, and `Some(text)` otherwise. `bdc_alt` is copied into
+    /// each property list when set. `n == 0` is treated as one image.
+    fn tagged_figure_pdf(
+        struct_tree: bool,
+        struct_alt: Option<&str>,
+        bdc_alt: Option<&str>,
+        n: usize,
+    ) -> Vec<u8> {
+        let n = n.max(1);
+        let mut xobjects = String::new();
+        let mut image_objs = String::new();
+        let mut content = String::new();
+        let mut kids = String::new();
+        for i in 1..=n {
+            let name = format!("Im{i}");
+            let id = 10 + i as u32;
+            if i > 1 {
+                xobjects.push(' ');
+                kids.push(' ');
+            }
+            xobjects.push_str(&format!("/{name} {id} 0 R"));
+            image_objs.push_str(&format!(
+                "{id} 0 obj <</Type/XObject/Subtype/Image/Filter/DCTDecode/Length 3>>\n\
+                 stream\nJPG\nendstream\nendobj\n"
+            ));
+            content.push_str("/Figure << /MCID ");
+            content.push_str(&(i - 1).to_string());
+            if let Some(alt) = bdc_alt {
+                content.push_str(" /Alt ");
+                content.push_str(&pdf_literal(alt));
+            }
+            content.push_str(" >> BDC /");
+            content.push_str(&name);
+            content.push_str(" Do EMC\n");
+            kids.push_str(&(i - 1).to_string());
+        }
+        let catalog = if struct_tree {
+            "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 8 0 R>>"
+        } else {
+            "<</Type/Catalog/Pages 2 0 R>>"
+        };
+        let alt_entry = match struct_alt {
+            Some(s) => format!("/Alt {}", pdf_literal(s)),
+            None => String::new(),
+        };
+        let struct_objs = if struct_tree {
+            format!(
+                "8 0 obj <</Type/StructTreeRoot/K 9 0 R>> endobj\n\
+                 9 0 obj <</Type/StructElem/S/Figure{alt_entry}/Pg 3 0 R/K[{kids}]>> endobj\n"
+            )
+        } else {
+            String::new()
+        };
+        let mut body = format!(
+            "%PDF-1.4\n\
+             1 0 obj {catalog} endobj\n\
+             2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n\
+             3 0 obj <</Type/Page/Parent 2 0 R/Resources<</XObject<<{xobjects}>>>>\
+             /MediaBox[0 0 200 200]/Contents 4 0 R>> endobj\n\
+             4 0 obj <</Length {}>>\nstream\n",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(content.as_bytes());
+        body.extend_from_slice(b"\nendstream\nendobj\n");
+        body.extend_from_slice(image_objs.as_bytes());
+        body.extend_from_slice(struct_objs.as_bytes());
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
+    #[test]
+    fn tagged_figure_alt_becomes_markdown_image_alt() {
+        let result = convert_images(&tagged_figure_pdf(true, Some("a cat"), None, 1));
+        assert!(
+            result.markdown.contains("![a cat](figs/img-001.jpg)"),
+            "{}",
+            result.markdown
+        );
+    }
+
+    #[test]
+    fn tagged_figure_missing_or_empty_alt_stays_empty() {
+        let missing = convert_images(&tagged_figure_pdf(true, None, None, 1));
+        assert!(
+            missing.markdown.contains("![](figs/img-001.jpg)"),
+            "{}",
+            missing.markdown
+        );
+        let empty = convert_images(&tagged_figure_pdf(true, Some(""), None, 1));
+        assert!(
+            empty.markdown.contains("![](figs/img-001.jpg)"),
+            "{}",
+            empty.markdown
+        );
+    }
+
+    #[test]
+    fn tagged_figure_with_several_images_shares_alt() {
+        let result = convert_images(&tagged_figure_pdf(true, Some("pair"), None, 2));
+        assert!(
+            result.markdown.contains("![pair](figs/img-001.jpg)"),
+            "{}",
+            result.markdown
+        );
+        assert!(
+            result.markdown.contains("![pair](figs/img-002.jpg)"),
+            "{}",
+            result.markdown
+        );
+        assert_eq!(result.images.len(), 2);
+    }
+
+    #[test]
+    fn marked_content_alt_is_used_without_a_structure_tree() {
+        let result = convert_images(&tagged_figure_pdf(false, None, Some("from bdc"), 1));
+        assert!(
+            result.markdown.contains("![from bdc](figs/img-001.jpg)"),
+            "{}",
+            result.markdown
+        );
+    }
+
+    #[test]
+    fn marked_content_alt_wins_over_figure_alt() {
+        let result = convert_images(&tagged_figure_pdf(
+            true,
+            Some("from struct"),
+            Some("from bdc"),
+            1,
+        ));
+        assert!(
+            result.markdown.contains("![from bdc](figs/img-001.jpg)"),
+            "{}",
+            result.markdown
+        );
+        assert!(!result.markdown.contains("from struct"));
+    }
+
+    #[test]
+    fn figure_alt_escapes_brackets_and_newlines_in_markdown() {
+        let result = convert_images(&tagged_figure_pdf(true, Some("see [fig]\nnext"), None, 1));
+        assert!(
+            result
+                .markdown
+                .contains("![see \\[fig\\] next](figs/img-001.jpg)"),
+            "{}",
+            result.markdown
+        );
     }
 
     fn text_then_blank_pdf() -> Vec<u8> {

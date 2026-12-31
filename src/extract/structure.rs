@@ -1,8 +1,10 @@
-//! Tagged-PDF structure tree → `(page index, MCID) → Role`.
+//! Tagged-PDF structure tree → `(page index, MCID) → Role` and figure `/Alt`.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::pdf::{Dictionary, Document, Object, ObjectId};
+
+use super::parser::decode_pdf_text_string;
 
 const MAX_STRUCT_NODES: usize = 65_536;
 const MAX_STRUCT_DEPTH: u32 = 64;
@@ -22,15 +24,24 @@ pub enum Role {
 }
 
 pub type RoleMap = HashMap<(usize, u32), Role>;
+/// Alternate text from `/Figure` structure elements, keyed like [`RoleMap`].
+pub type AltMap = HashMap<(usize, u32), String>;
 
 /// Walk `/StructTreeRoot` and map marked-content IDs to their nearest role.
+#[cfg(test)]
 pub fn role_map(doc: &Document<'_>) -> RoleMap {
-    let mut out = RoleMap::new();
+    structure_maps(doc).0
+}
+
+/// Roles plus `/Figure` `/Alt` strings, collected in one structure-tree walk.
+pub fn structure_maps(doc: &Document<'_>) -> (RoleMap, AltMap) {
+    let mut roles = RoleMap::new();
+    let mut alts = AltMap::new();
     let Some(catalog) = doc.catalog() else {
-        return out;
+        return (roles, alts);
     };
     let Some(root) = catalog.get(b"StructTreeRoot") else {
-        return out;
+        return (roles, alts);
     };
     let page_index: HashMap<ObjectId, usize> = doc
         .pages()
@@ -44,11 +55,12 @@ pub fn role_map(doc: &Document<'_>) -> RoleMap {
         doc,
         page_index: &page_index,
         pdf_role_map: &pdf_role_map,
-        out: &mut out,
+        out: &mut roles,
+        alts: &mut alts,
         visited: &mut visited,
     };
-    walk_kid(&mut walk, root, None, None, 0, 0);
-    out
+    walk_kid(&mut walk, root, None, None, None, 0, 0);
+    (roles, alts)
 }
 
 struct Walk<'a, 'b> {
@@ -56,6 +68,7 @@ struct Walk<'a, 'b> {
     page_index: &'a HashMap<ObjectId, usize>,
     pdf_role_map: &'a HashMap<Vec<u8>, Vec<u8>>,
     out: &'b mut RoleMap,
+    alts: &'b mut AltMap,
     visited: &'b mut HashSet<ObjectId>,
 }
 
@@ -80,7 +93,7 @@ fn load_pdf_role_map(doc: &Document<'_>, root: &Object) -> HashMap<Vec<u8>, Vec<
 }
 
 fn is_known_struct_name(name: &[u8]) -> bool {
-    parse_role(name).is_some() || name == b"L" || name == b"LI"
+    parse_role(name).is_some() || name == b"L" || name == b"LI" || name == b"Figure"
 }
 
 /// Keep standard names; otherwise follow `/RoleMap`, including short chains.
@@ -112,6 +125,7 @@ fn walk_kid(
     obj: &Object,
     page: Option<usize>,
     role: Option<Role>,
+    alt: Option<&str>,
     depth: u32,
     list_depth: u8,
 ) {
@@ -132,13 +146,19 @@ fn walk_kid(
     };
     match resolved {
         Object::Integer(n) if *n >= 0 => {
-            if let (Some(p), Some(r)) = (page, role) {
-                walk.out.entry((p, *n as u32)).or_insert(r);
-            }
+            record_mcid(walk, page, *n, role, alt);
         }
         Object::Array(items) => {
             for item in items {
-                walk_kid(walk, item, page, role, depth.saturating_add(1), list_depth);
+                walk_kid(
+                    walk,
+                    item,
+                    page,
+                    role,
+                    alt,
+                    depth.saturating_add(1),
+                    list_depth,
+                );
             }
         }
         Object::Dictionary(dict) => {
@@ -148,17 +168,44 @@ fn walk_kid(
                     .and_then(Object::as_reference)
                     .and_then(|id| walk.page_index.get(&id).copied())
                     .or(page);
-                let mcid = dict.get(b"MCID").and_then(Object::as_integer);
-                if let (Some(p), Some(mcid), Some(r)) = (page, mcid, role) {
-                    if mcid >= 0 {
-                        walk.out.entry((p, mcid as u32)).or_insert(r);
-                    }
+                if let Some(mcid) = dict.get(b"MCID").and_then(Object::as_integer) {
+                    record_mcid(walk, page, mcid, role, alt);
                 }
                 return;
             }
-            walk_elem(walk, dict, page, role, depth.saturating_add(1), list_depth);
+            walk_elem(
+                walk,
+                dict,
+                page,
+                role,
+                alt,
+                depth.saturating_add(1),
+                list_depth,
+            );
         }
         _ => {}
+    }
+}
+
+fn record_mcid(
+    walk: &mut Walk<'_, '_>,
+    page: Option<usize>,
+    mcid: i64,
+    role: Option<Role>,
+    alt: Option<&str>,
+) {
+    if mcid < 0 {
+        return;
+    }
+    let Some(p) = page else {
+        return;
+    };
+    let key = (p, mcid as u32);
+    if let Some(r) = role {
+        walk.out.entry(key).or_insert(r);
+    }
+    if let Some(text) = alt {
+        walk.alts.entry(key).or_insert_with(|| text.to_string());
     }
 }
 
@@ -167,6 +214,7 @@ fn walk_elem(
     dict: &Dictionary,
     page: Option<usize>,
     parent_role: Option<Role>,
+    parent_alt: Option<&str>,
     depth: u32,
     parent_list_depth: u8,
 ) {
@@ -193,10 +241,31 @@ fn walk_elem(
         Some(n) => parse_role(n).or(parent_role),
         None => parent_role,
     };
+    let owned_alt;
+    let alt = if name == Some(b"Figure".as_slice()) {
+        owned_alt = struct_elem_alt(walk.doc, dict);
+        owned_alt.as_deref()
+    } else {
+        parent_alt
+    };
     let Some(kids) = dict.get(b"K") else {
         return;
     };
-    walk_kid(walk, kids, page, role, depth.saturating_add(1), list_depth);
+    walk_kid(
+        walk,
+        kids,
+        page,
+        role,
+        alt,
+        depth.saturating_add(1),
+        list_depth,
+    );
+}
+
+fn struct_elem_alt(doc: &Document<'_>, dict: &Dictionary) -> Option<String> {
+    dict.get(b"Alt")
+        .and_then(|obj| doc.deref(obj).as_string())
+        .map(decode_pdf_text_string)
 }
 
 fn parse_role(name: &[u8]) -> Option<Role> {
@@ -420,5 +489,111 @@ mod tests {
         assert_eq!(map.get(&(0, 0)), Some(&Role::ListItem(1)));
         assert_eq!(map.get(&(0, 1)), Some(&Role::ListItem(1)));
         assert_eq!(map.get(&(0, 2)), Some(&Role::ListItem(2)));
+    }
+
+    fn figure_alts_of(pdf: &[u8]) -> AltMap {
+        let bytes = build_xref_pdf(pdf);
+        let doc = Document::load(&bytes).unwrap();
+        structure_maps(&doc).1
+    }
+
+    #[test]
+    fn figure_alt_maps_mcid_and_mcr_kids() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K[6 0 R 7 0 R]>> endobj
+6 0 obj <</Type/StructElem/S/Figure/Alt (a cat)/Pg 3 0 R/K 0>> endobj
+7 0 obj <</Type/StructElem/S/Figure/Alt (via mcr)/K<</Type/MCR/Pg 3 0 R/MCID 2>>>> endobj
+";
+        let alts = figure_alts_of(pdf);
+        assert_eq!(alts.get(&(0, 0)).map(String::as_str), Some("a cat"));
+        assert_eq!(alts.get(&(0, 2)).map(String::as_str), Some("via mcr"));
+    }
+
+    #[test]
+    fn figure_without_or_empty_alt_is_empty_or_missing() {
+        let missing = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/Figure/Pg 3 0 R/K 0>> endobj
+";
+        assert!(figure_alts_of(missing).is_empty());
+
+        let empty = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/Figure/Alt()/Pg 3 0 R/K 0>> endobj
+";
+        assert_eq!(
+            figure_alts_of(empty).get(&(0, 0)).map(String::as_str),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn one_figure_alt_covers_several_image_mcids() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/Figure/Alt (pair)/Pg 3 0 R/K[0 1]>> endobj
+";
+        let alts = figure_alts_of(pdf);
+        assert_eq!(alts.get(&(0, 0)).map(String::as_str), Some("pair"));
+        assert_eq!(alts.get(&(0, 1)).map(String::as_str), Some("pair"));
+    }
+
+    #[test]
+    fn non_figure_alt_is_ignored_and_rolemap_figure_is_kept() {
+        let paragraph = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/P/Alt (not a figure)/Pg 3 0 R/K 0>> endobj
+";
+        assert!(figure_alts_of(paragraph).is_empty());
+
+        let mapped = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/RoleMap<</Photo/Figure>>/K 6 0 R>> endobj
+6 0 obj <</Type/StructElem/S/Photo/Alt (mapped)/Pg 3 0 R/K 0>> endobj
+";
+        assert_eq!(
+            figure_alts_of(mapped).get(&(0, 0)).map(String::as_str),
+            Some("mapped")
+        );
+    }
+
+    #[test]
+    fn figure_alt_decodes_utf16_and_indirect_string() {
+        let pdf = b"\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R/StructTreeRoot 5 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 1 1]>> endobj
+5 0 obj <</Type/StructTreeRoot/K[6 0 R 7 0 R]>> endobj
+6 0 obj <</Type/StructElem/S/Figure/Alt<FEFF0041006C0074>/Pg 3 0 R/K 0>> endobj
+7 0 obj <</Type/StructElem/S/Figure/Alt 8 0 R/Pg 3 0 R/K 1>> endobj
+8 0 obj (indirect) endobj
+";
+        let alts = figure_alts_of(pdf);
+        assert_eq!(alts.get(&(0, 0)).map(String::as_str), Some("Alt"));
+        assert_eq!(alts.get(&(0, 1)).map(String::as_str), Some("indirect"));
     }
 }

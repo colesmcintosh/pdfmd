@@ -28,6 +28,8 @@ pub struct Parser<'a> {
     pub pending_mcid: Option<u32>,
     /// `/ActualText` from the last skipped dict, already decoded to Unicode.
     pub pending_actual_text: Option<String>,
+    /// `/Alt` from the last skipped dict, already decoded to Unicode.
+    pub pending_alt: Option<String>,
 }
 
 #[derive(Debug)]
@@ -54,6 +56,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             pending_mcid: None,
             pending_actual_text: None,
+            pending_alt: None,
         }
     }
 
@@ -275,7 +278,8 @@ impl<'a> Parser<'a> {
         }
         let dict = &self.bytes[start..self.pos];
         self.pending_mcid = find_mcid(dict);
-        self.pending_actual_text = find_actual_text(dict);
+        self.pending_actual_text = find_dict_text(dict, b"/ActualText");
+        self.pending_alt = find_dict_text(dict, b"/Alt");
     }
 }
 
@@ -323,8 +327,7 @@ fn skip_comment(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn find_actual_text(bytes: &[u8]) -> Option<String> {
-    let needle = b"/ActualText";
+fn find_dict_text(bytes: &[u8], needle: &[u8]) -> Option<String> {
     let mut i = 0;
     while i + needle.len() <= bytes.len() {
         match bytes[i] {
@@ -416,7 +419,7 @@ fn parse_pdf_string(bytes: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
 }
 
 /// PDF text string: UTF-16BE with BOM, otherwise PDFDocEncoding.
-fn decode_pdf_text_string(bytes: &[u8]) -> String {
+pub(super) fn decode_pdf_text_string(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -775,6 +778,40 @@ mod tests {
             }
         }
         assert_eq!(p.pending_actual_text.as_deref(), Some("\u{03B1}\u{03C0}"));
+    }
+
+    #[test]
+    fn skip_dict_captures_alt_pdfdoc_and_utf16() {
+        let mut p = Parser::new(b"/Figure << /Alt (a cat) /MCID 0 >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_alt.as_deref(), Some("a cat"));
+        assert_eq!(p.pending_mcid, Some(0));
+
+        let mut p = Parser::new(b"/Figure << /Alt <FEFF0041006C0074> >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_alt.as_deref(), Some("Alt"));
+
+        let mut p = Parser::new(b"/Figure << /Alternate (no) /Alt () >> BDC");
+        loop {
+            match p.next_token() {
+                Token::Op(op) if op == b"BDC" => break,
+                Token::Eof => panic!("missing BDC"),
+                _ => {}
+            }
+        }
+        assert_eq!(p.pending_alt.as_deref(), Some(""));
     }
 
     #[test]

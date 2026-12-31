@@ -378,6 +378,7 @@ fn slice_span(
         mono: span.mono,
         kind: span.kind,
         mcid: span.mcid,
+        alt: span.alt.clone(),
         space_before,
         uri,
     }
