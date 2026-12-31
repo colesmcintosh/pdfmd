@@ -10,6 +10,10 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Added
+
+- Tagged-PDF `/Figure` `/Alt` (and marked-content `/Alt` property lists) is emitted as Markdown image alt text. `[` / `]` and newlines in that string are escaped so the link stays a single CommonMark image. Missing or empty `/Alt` still produces `![](dir/file)`. A figure that paints several images shares one alt. Untagged PDFs are unchanged.
+
 ### Changed
 
 - README: pdfmd does not OCR image-only pages, but it keeps an existing invisible text layer (`Tr 3`, for example from ocrmypdf or Acrobat). Pages with only a scan and no text layer still produce no text and are listed in `empty_pages`.
@@ -33,6 +37,7 @@ covering changes since `v0.4.1`.
 ### Internal
 
 - CI runs `actionlint` and `zizmor` on pull requests and pushes to `main`. Both are pinned GitHub release binaries with SHA-256 verification. The job is `actionlint`; it is not a required check.
+- Dependabot watches `cargo` in `/fuzz` (`libfuzzer-sys`) and `pip` in `/python` (the setuptools build-system floor), grouped on the same weekly schedule as Actions. There is no root `cargo` entry: `[dependencies]` is empty. `tests/workflows.rs` fails if those directories drop out of `.github/dependabot.yml`.
 - Weekly GitHub Actions workflow runs each cargo-fuzz target for five minutes, seeded from `fuzz/corpus/<target>/`, and uploads crash artifacts on failure. How to reproduce a CI crash locally is in `CONTRIBUTING.md`. ([#116](https://github.com/colesmcintosh/pdfmd/pull/116))
 - Regression tests keep `Tr 3` (invisible OCR) and `Tr 7` (clip) text extracted, including OCR-style one-`Tm`-per-word layout, and keep those pages off `empty_pages`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io

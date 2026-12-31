@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::extract::layout::{PageLayout, PathRect, Span, SpanKind};
 use crate::extract::structure::{Role, RoleMap};
-use crate::extract::IMAGE_MARK;
+use crate::extract::{IMAGE_ALT_MARK, IMAGE_MARK};
 
 use lines::{
     format_list_item, heading_level, is_all_caps_heading, is_bullet_item, is_numbered_heading,
@@ -89,6 +89,7 @@ fn layout_from_raw(raw: &str) -> PageLayout {
             mono: false,
             kind: SpanKind::Text,
             mcid: None,
+            alt: None,
             space_before: false,
             uri: None,
         });
@@ -967,7 +968,7 @@ fn push_script(out: &mut String, text: &str, (open, close): (&str, &str)) {
 fn style_line(line: &VLine<'_>) -> String {
     wrap_linked_runs(&line.spans, |chunk, i, s| {
         if s.kind == SpanKind::Image {
-            push_image_mark(chunk, &s.text);
+            push_image_mark(chunk, s);
             return;
         }
         if i > 0 {
@@ -1021,16 +1022,24 @@ fn image_block(lines: &[VLine<'_>]) -> String {
     for line in lines {
         for s in &line.spans {
             if s.kind == SpanKind::Image {
-                push_image_mark(&mut out, &s.text);
+                push_image_mark(&mut out, s);
             }
         }
     }
     out
 }
 
-fn push_image_mark(out: &mut String, filename: &str) {
+fn push_image_mark(out: &mut String, span: &Span) {
     out.push(IMAGE_MARK);
-    out.push_str(filename);
+    out.push_str(&span.text);
+    if let Some(alt) = span.alt.as_deref().filter(|s| !s.is_empty()) {
+        out.push(IMAGE_ALT_MARK);
+        for c in alt.chars() {
+            if c != IMAGE_MARK && c != IMAGE_ALT_MARK {
+                out.push(c);
+            }
+        }
+    }
     out.push(IMAGE_MARK);
 }
 
@@ -1325,6 +1334,7 @@ mod tests {
             mono: false,
             kind: SpanKind::Text,
             mcid: None,
+            alt: None,
             space_before: false,
             uri: None,
         }
@@ -1634,6 +1644,7 @@ mod tests {
             mono: false,
             kind: SpanKind::Image,
             mcid: None,
+            alt: None,
             space_before: false,
             uri: None,
         };
@@ -1645,6 +1656,25 @@ mod tests {
         let md = format_pages(&[page], &HashMap::new());
         assert!(md[0].contains("***both.***"), "{}", md[0]);
         assert!(md[0].contains('\u{0001}'));
+    }
+
+    #[test]
+    fn image_span_alt_is_encoded_in_the_sentinel() {
+        let mut image = sp("img-001.jpg", 50.0, 640.0, 1.0);
+        image.kind = SpanKind::Image;
+        image.alt = Some("a cat".into());
+        let page = PageLayout {
+            text: String::new(),
+            spans: vec![image],
+            rects: Vec::new(),
+        };
+        let md = format_pages(&[page], &HashMap::new());
+        let expected = format!(
+            "{mark}img-001.jpg{alt}a cat{mark}",
+            mark = IMAGE_MARK,
+            alt = IMAGE_ALT_MARK
+        );
+        assert!(md[0].contains(&expected), "{}", md[0]);
     }
 
     #[test]

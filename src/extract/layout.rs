@@ -19,6 +19,9 @@ pub struct Span {
     pub mono: bool,
     pub kind: SpanKind,
     pub mcid: Option<u32>,
+    /// Tagged-PDF `/Alt` for an image: `/Figure` structure element or BDC
+    /// property list. `None` is missing; `Some("")` is an explicit empty alt.
+    pub alt: Option<String>,
     /// Word-break recovered before this span (`TJ` gap / `Td`), not a glyph.
     pub space_before: bool,
     /// URI from a `/Link` annotation whose `/Rect` covers this span.

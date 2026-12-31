@@ -286,6 +286,7 @@ mod tests {
             mono: false,
             kind: SpanKind::Text,
             mcid: None,
+            alt: None,
             space_before: false,
             uri: None,
         }
