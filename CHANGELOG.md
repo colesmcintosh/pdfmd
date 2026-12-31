@@ -12,6 +12,13 @@ covering changes since `v0.4.1`.
 
 ### Fixed
 
+- Table cells that contain citations such as `[1]` no longer hang while
+  escaping Markdown. `escape_cell` used to treat a non-link `[` as a
+  zero-length skip and spin forever on academic PDFs with numbered
+  references in tables.
+- When two URI link annotations cover the same glyphs equally, the
+  smaller `/Rect` is the one emitted. A page-wide link no longer steals
+  text that also sits inside a tighter annotation.
 - The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
 
 ### Internal
@@ -19,6 +26,10 @@ covering changes since `v0.4.1`.
 - Pull requests run `cargo-semver-checks` against the latest crates.io
   version. The job is advisory (`semver-checks`) and does not rename the
   required checks. ([#117](https://github.com/colesmcintosh/pdfmd/pull/117))
+- The `fuzz/` crate adds `deflate`, `pdf`, and `content` targets for the
+  FlateDecode inflater (including the decompressed-size cap), the object /
+  xref / repair parsers, and the content-stream tokenizer. Entry points stay
+  behind the default-off `fuzzing` feature.
 - CI runs `package-cli.sh` for `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-musl` on pull requests that touch `.github/scripts/**`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `Cargo.toml`, or `src/bin/**`, and on every push to `main`.
 - `x86_64-apple-darwin` stays a cross-compile on `macos-latest` (Apple Silicon, universal SDK, Rosetta 2 for the packager smoke test). GitHub has retired the Intel `macos-13` runners.
 

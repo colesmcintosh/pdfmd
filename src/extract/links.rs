@@ -253,9 +253,18 @@ fn best_link<'a>(span: &Span, links: &'a [UriLink]) -> Option<&'a UriLink> {
         .iter()
         .filter(|link| span_overlaps_link(span, link))
         .max_by(|a, b| {
-            overlap_area(span, a)
+            match overlap_area(span, a)
                 .partial_cmp(&overlap_area(span, b))
                 .unwrap_or(std::cmp::Ordering::Equal)
+            {
+                std::cmp::Ordering::Equal => {
+                    // Same coverage: the tighter annotation is the intended target.
+                    let aa = (a.x1 - a.x0) * (a.y1 - a.y0);
+                    let bb = (b.x1 - b.x0) * (b.y1 - b.y0);
+                    bb.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal)
+                }
+                other => other,
+            }
         })
 }
 
@@ -639,5 +648,76 @@ endobj
         assert_eq!(pdf_text_string(&[0xFE, 0xFF, 0x00, 0x41, 0x00, 0x42]), "AB");
         assert_eq!(pdf_text_string(&[0xFF, 0xFE, 0x41, 0x00]), "A");
         assert_eq!(pdf_text_string(&[0xE9]), "é");
+        // Odd-length UTF-16 is not a valid string; keep the page as plain text
+        // rather than emitting a truncated URI.
+        assert_eq!(pdf_text_string(&[0xFE, 0xFF, 0x00]), "");
+        assert_eq!(pdf_text_string(&[0xFF, 0xFE, 0x41]), "");
+    }
+
+    #[test]
+    fn tiny_rects_non_link_annots_and_short_rect_arrays_are_ignored() {
+        let tiny = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 40.2 114]/A<</S/URI/URI(https://example.com)>>>> endobj\n",
+        );
+        let md = convert(&tiny);
+        assert!(md.contains("Docs"), "{md}");
+        assert!(!md.contains("]("), "{md}");
+
+        let highlight = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Highlight/Rect[40 96 160 114]/A<</S/URI/URI(https://example.com)>>>> endobj\n",
+        );
+        let md = convert(&highlight);
+        assert!(md.contains("Docs"), "{md}");
+        assert!(!md.contains("]("), "{md}");
+
+        let short_rect = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
+            "[6 0 R]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96]/A<</S/URI/URI(https://example.com)>>>> endobj\n",
+        );
+        let md = convert(&short_rect);
+        assert!(md.contains("Docs"), "{md}");
+        assert!(!md.contains("]("), "{md}");
+    }
+
+    #[test]
+    fn utf16le_uri_and_nested_annot_arrays() {
+        let pdf = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Paper) Tj ET",
+            "[6 0 R]",
+            "\
+6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 100 114]/A 7 0 R>> endobj
+7 0 obj <</S/URI/URI <FFFE680074007400700073003A002F002F006500780061006D0070006C0065002E0063006F006D00>>> endobj
+",
+        );
+        let md = convert(&pdf);
+        assert!(md.contains("[Paper](https://example.com)"), "{md}");
+
+        let nested = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Docs) Tj ET",
+            "[[6 0 R]]",
+            "6 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI(https://example.com/n)>>>> endobj\n",
+        );
+        let md = convert(&nested);
+        assert!(md.contains("[Docs](https://example.com/n)"), "{md}");
+    }
+
+    #[test]
+    fn smaller_overlapping_rect_wins() {
+        let pdf = page_with_annots(
+            "BT /F1 12 Tf 1 0 0 1 40 100 Tm (Click) Tj ET",
+            "[6 0 R 7 0 R]",
+            "\
+6 0 obj <</Type/Annot/Subtype/Link/Rect[0 0 300 200]/A<</S/URI/URI(https://example.com/big)>>>> endobj
+7 0 obj <</Type/Annot/Subtype/Link/Rect[40 96 90 114]/A<</S/URI/URI(https://example.com/small)>>>> endobj
+",
+        );
+        let md = convert(&pdf);
+        assert!(md.contains("[Click](https://example.com/small)"), "{md}");
+        assert!(!md.contains("example.com/big"), "{md}");
     }
 }
