@@ -10,6 +10,11 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Security
+
+- Hostile PDFs can no longer size allocations from declared counts that exceed the bytes actually present. Xref stream `/W` field widths are capped (ISO byte counts, not gigabyte slices), `/Size` and `/Index` must fit in `u32` and a subsection cannot request more rows than the payload holds, image `/Width`/`/Height` are refused before raster decode (65536 per side, 64 megapixels), and a PNG predictor with fewer than one scanline no longer allocates a 128 MiB previous row from `/Columns`. Classic xref subsection counts, object-stream `/N`/`/First`, CMap `beginbfrange`/`begincidrange` spans, CID `/W` ranges, and dictionary entry counts were already bounded; each site now has a hand-built PDF regression test.
+- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
+
 ### Added
 
 - Tagged-PDF `/Figure` `/Alt` (and marked-content `/Alt` property lists) is emitted as Markdown image alt text. `[` / `]` and newlines in that string are escaped so the link stays a single CommonMark image. Missing or empty `/Alt` still produces `![](dir/file)`. A figure that paints several images shares one alt. Untagged PDFs are unchanged.
@@ -29,10 +34,6 @@ covering changes since `v0.4.1`.
   smaller `/Rect` is the one emitted. A page-wide link no longer steals
   text that also sits inside a tighter annotation.
 - The v0.6.0 GitHub Release has no CLI archives. `package-cli.sh` listed the Windows zip with Git Bash GNU `tar`, which cannot read zip files (`tar: This does not look like a tar archive`). crates.io `0.6.0` published. Zip listing now uses 7-Zip (`7z l -slt`), Windows `tar.exe` (bsdtar), or PowerShell `System.IO.Compression`, which `windows-latest` actually has.
-
-### Security
-
-- CLI URL fetches are limited to `http`/`https`. The Rust CLI passes curl `--proto =http,https`, `--proto-redir =http,https`, `--max-redirs 10`, `--max-time 120`, and `--max-filesize` 2 GiB (generous relative to in-scope PDFs; curl honors the size cap when `Content-Length` is sent). The Python CLI's urllib opener uses a 120-second timeout, the same redirect and size caps, and refuses redirects onto `file://`, `ftp://`, or any other non-http(s) scheme. ([#123](https://github.com/colesmcintosh/pdfmd/pull/123))
 
 ### Internal
 

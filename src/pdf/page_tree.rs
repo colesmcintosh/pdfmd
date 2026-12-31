@@ -52,7 +52,8 @@ fn is_type(dict: Option<&Dictionary>, type_: &[u8]) -> bool {
 }
 
 /// Depth-first walk. `seen` breaks cycles and repeated subtrees, which
-/// damaged or hostile files use to blow up the page count.
+/// damaged or hostile files use to blow up the page count. `/Count` is
+/// ignored so a declared 2e9 cannot pre-size the output.
 pub(super) fn walk_pages(
     objects: &HashMap<ObjectId, Object>,
     node_id: ObjectId,
@@ -183,6 +184,22 @@ mod tests {
             (b"Type", Object::Name(b"Catalog".to_vec())),
             (b"Pages", Object::Reference(ObjectId(pages, 0))),
         ])
+    }
+
+    #[test]
+    fn huge_count_does_not_preallocate_pages() {
+        use crate::pdf::test_pdf::{build_xref_pdf, page};
+        let body = format!(
+            "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n\
+             2 0 obj <</Type/Pages/Kids[3 0 R]/Count 2000000000>> endobj\n\
+             3 0 obj {} endobj\n",
+            page("")
+        );
+        let bytes = build_xref_pdf(body.as_bytes());
+        let started = std::time::Instant::now();
+        let doc = crate::pdf::Document::load(&bytes).unwrap();
+        assert_eq!(doc.pages().len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

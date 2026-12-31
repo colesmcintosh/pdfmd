@@ -143,6 +143,21 @@ mod tests {
     }
 
     #[test]
+    fn huge_objstm_n_on_a_tiny_pdf_does_not_allocate() {
+        use crate::pdf::test_pdf::XrefStreamPdf;
+        use crate::pdf::Document;
+        let mut pdf = XrefStreamPdf::new();
+        pdf.page_tree("");
+        pdf.stream(4, "<</Type/ObjStm/N 2000000000/First 0/Length 0>>", b"");
+        pdf.compressed(5, 4, 0);
+        let bytes = pdf.finish(6);
+        let started = std::time::Instant::now();
+        let doc = Document::load(&bytes).expect("load");
+        assert_eq!(doc.pages().len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
     fn parse_object_stream_rejects_out_of_range_n_and_first() {
         // Negative counts cast through `as usize` become ~1.8×10^19 and
         // would abort the allocator; oversized ones can't fit the payload.

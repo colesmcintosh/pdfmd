@@ -64,7 +64,7 @@ fn write_png_idat(
     pixels: &[u8],
     table: &[u32; 256],
 ) {
-    let scanline_len = height * (row_len + 1);
+    let scanline_len = height.saturating_mul(row_len.saturating_add(1));
     let block_count = if scanline_len == 0 {
         1
     } else {
