@@ -178,7 +178,11 @@ is already on crates.io.
 Each Unix archive contains one `pdfmd` binary. The zip contains
 `pdfmd.exe`. `SHA256SUMS` is the `sha256sum` output for those five
 files. Linux binaries are static musl. macOS targets 11 or newer.
-The Windows build links the CRT statically. Nothing is code-signed.
+The x86_64 macOS archive is cross-compiled on Apple Silicon
+`macos-latest` and smoke-tested under Rosetta 2. The Windows zip is
+listed with 7-Zip, Windows `tar.exe`, or PowerShell — Git Bash GNU
+`tar` cannot read zip files. The Windows build links the CRT
+statically. Nothing is code-signed.
 
 The release is built with the runner's stable toolchain, not with the
 1.70 MSRV. 1.70 is the floor for people compiling from source.
