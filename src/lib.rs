@@ -143,10 +143,11 @@ pub struct ConvertResult {
     pub images: Vec<ExtractedImage>,
     /// 1-based page numbers that produced no extracted text.
     ///
-    /// A scanned or image-only page has no text layer, so it is listed
-    /// here and adds no text to [`markdown`](Self::markdown). When image
-    /// extraction is on, a Markdown image link for that page is still
-    /// written. The CLI prints this list on stderr.
+    /// A scanned or image-only page with no text layer is listed here
+    /// and adds no text to [`markdown`](Self::markdown). An invisible
+    /// OCR layer (`Tr 3`) still counts as text. When image extraction is
+    /// on, a Markdown image link for that page is still written. The CLI
+    /// prints this list on stderr.
     ///
     /// Numbers are original document pages, including when
     /// [`ConvertOptions::pages`] skipped others.
@@ -202,7 +203,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// supported image XObjects are returned in [`ConvertResult::images`] and
 /// referenced inline as `![](dir/filename)`, with the destination escaped
 /// when CommonMark requires it. Pages with no text layer are
-/// listed in [`ConvertResult::empty_pages`] and contribute no text.
+/// listed in [`ConvertResult::empty_pages`] and contribute no text;
+/// an invisible OCR layer (`Tr 3`) is extracted and is not listed.
 /// [`ConvertOptions::pages`] limits conversion to a 1-based selection;
 /// [`ConvertResult::page_count`] is still the document's total page count.
 /// Pass the PDF bytes; the CLI and Python `convert_file` read paths for you.
@@ -961,6 +963,38 @@ mod tests {
         assert!(spaced.markdown.contains("![](<my figures/img-001.jpg>)"));
     }
 
+    #[test]
+    fn convert_extracts_tr3_ocr_layer_over_an_image() {
+        let bytes =
+            image_and_content_pdf(b"/Im1 Do BT 3 Tr /F1 12 Tf 1 0 0 1 72 100 Tm (OCR layer) Tj ET");
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("OCR layer"), "{}", out.markdown);
+        assert!(out.empty_pages.is_empty(), "{:?}", out.empty_pages);
+    }
+
+    #[test]
+    fn convert_extracts_tr7_clip_text() {
+        let bytes = content_pdf(b"BT 7 Tr /F1 12 Tf 1 0 0 1 72 100 Tm (Clip text) Tj ET");
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("Clip text"), "{}", out.markdown);
+        assert!(out.empty_pages.is_empty(), "{:?}", out.empty_pages);
+    }
+
+    #[test]
+    fn convert_joins_tr3_words_placed_with_one_tm_each() {
+        let bytes = image_and_content_pdf(
+            b"/Im1 Do BT 3 Tr /F1 12 Tf \
+              1 0 0 1 72 100 Tm (Hello) Tj \
+              1 0 0 1 110 100 Tm (world) Tj \
+              1 0 0 1 72 80 Tm (from) Tj \
+              1 0 0 1 100 80 Tm (OCR) Tj ET",
+        );
+        let out = convert_pdf_to_markdown(&bytes, &ConvertOptions::default()).unwrap();
+        assert!(out.markdown.contains("Hello world"), "{}", out.markdown);
+        assert!(out.markdown.contains("from OCR"), "{}", out.markdown);
+        assert!(out.empty_pages.is_empty(), "{:?}", out.empty_pages);
+    }
+
     fn text_then_blank_pdf() -> Vec<u8> {
         let content = b"BT /F1 12 Tf (Hello) Tj ET";
         let mut body = format!(
@@ -1057,6 +1091,29 @@ stream
                 "5 0 obj <</Type/Font/Subtype/Type1/BaseFont/{base_font}{encoding_entry}>> endobj\n"
             )
             .as_bytes(),
+        );
+        crate::pdf::test_pdf::build_xref_pdf(&body)
+    }
+
+    fn image_and_content_pdf(content: &[u8]) -> Vec<u8> {
+        let mut body = format!(
+            "\
+%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/Resources<</Font<</F1 5 0 R>>/XObject<</Im1 6 0 R>>>>/MediaBox[0 0 200 200]/Contents 4 0 R>> endobj
+4 0 obj <</Length {}>>
+stream
+",
+            content.len()
+        )
+        .into_bytes();
+        body.extend_from_slice(content);
+        body.extend_from_slice(
+            b"\nendstream\nendobj\n\
+5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n\
+6 0 obj <</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/Length 3>>\n\
+stream\nJPG\nendstream\nendobj\n",
         );
         crate::pdf::test_pdf::build_xref_pdf(&body)
     }
