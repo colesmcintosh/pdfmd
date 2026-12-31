@@ -10,6 +10,12 @@ covering changes since `v0.4.1`.
 
 ## [Unreleased]
 
+### Internal
+
+- Pull requests run `cargo-semver-checks` against the latest crates.io
+  version. The job is advisory (`semver-checks`) and does not rename the
+  required checks.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added

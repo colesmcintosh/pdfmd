@@ -146,6 +146,38 @@ fn job_blocks(text: &str) -> Vec<(String, String)> {
     jobs
 }
 
+fn ci_jobs() -> Vec<(String, String)> {
+    job_blocks(&read(&repo_root().join(".github/workflows/ci.yml")))
+}
+
+fn job_body<'a>(jobs: &'a [(String, String)], name: &str) -> &'a str {
+    jobs.iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, body)| body.as_str())
+        .unwrap_or_else(|| panic!("ci.yml: missing `{name}` job"))
+}
+
+fn job_display_name(job_body: &str) -> &str {
+    for line in job_body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            return rest.trim();
+        }
+    }
+    panic!("job body has no `name:`");
+}
+
+fn env_value(job_body: &str, key: &str) -> String {
+    let prefix = format!("{key}:");
+    for line in job_body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            return rest.trim().trim_matches('"').to_string();
+        }
+    }
+    panic!("job body has no `{key}`");
+}
+
 fn job_permission_entries(job_body: &str) -> Option<Vec<String>> {
     let mut lines = job_body.lines();
     while let Some(line) = lines.next() {
@@ -318,6 +350,130 @@ fn contributing_documents_the_pinning_policy() {
     assert!(
         text.contains("full commit SHA") && text.contains("# vX.Y.Z"),
         "{}: document that Actions are pinned to a full commit SHA with a `# vX.Y.Z` comment",
+        path.display()
+    );
+}
+
+#[test]
+fn required_ci_check_names_are_unchanged() {
+    // Branch protection matches these `name:` values exactly. Renaming
+    // a job silently drops it from the merge gate.
+    let jobs = ci_jobs();
+    assert_eq!(job_display_name(job_body(&jobs, "lint")), "lint");
+    assert_eq!(
+        job_display_name(job_body(&jobs, "test")),
+        "test (${{ matrix.os }})"
+    );
+    assert_eq!(
+        job_display_name(job_body(&jobs, "python")),
+        "python (${{ matrix.python }})"
+    );
+    let python = job_body(&jobs, "python");
+    assert!(
+        python.contains("\"3.11\"") && python.contains("\"3.13\""),
+        "python matrix must keep 3.11 and 3.13"
+    );
+}
+
+#[test]
+fn ci_jobs_have_timeouts() {
+    for (name, body) in ci_jobs() {
+        assert!(
+            body.lines()
+                .any(|line| line.trim().starts_with("timeout-minutes:")),
+            "ci.yml job `{name}` needs timeout-minutes"
+        );
+    }
+}
+
+#[test]
+fn semver_checks_job_is_pinned_advisory_and_pr_only() {
+    let jobs = ci_jobs();
+    let body = job_body(&jobs, "semver-checks");
+    assert_eq!(job_display_name(body), "semver-checks");
+    assert!(
+        body.lines()
+            .any(|line| line.trim() == "if: github.event_name == 'pull_request'"),
+        "semver-checks must run only on pull_request"
+    );
+
+    let version = env_value(body, "CARGO_SEMVER_CHECKS_VERSION");
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        panic!("CARGO_SEMVER_CHECKS_VERSION must be X.Y.Z, got {version}");
+    };
+    assert!(
+        parts.next().is_none()
+            && [major, minor, patch]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
+        "CARGO_SEMVER_CHECKS_VERSION must be X.Y.Z, got {version}"
+    );
+
+    let sha = env_value(body, "CARGO_SEMVER_CHECKS_SHA256");
+    assert!(
+        is_sha256_digest(&sha),
+        "CARGO_SEMVER_CHECKS_SHA256 must be a 64-char hex digest, got {sha}"
+    );
+    assert!(
+        body.contains("sha256sum -c"),
+        "semver-checks must verify the prebuilt archive checksum"
+    );
+    assert!(
+        body.contains("releases/download/v${CARGO_SEMVER_CHECKS_VERSION}/"),
+        "semver-checks must download a versioned GitHub release, not latest"
+    );
+    assert!(
+        !body.contains("/latest/"),
+        "semver-checks must not float on the latest GitHub release"
+    );
+    assert!(
+        body.contains("cargo semver-checks --default-features"),
+        "semver-checks must use default features so `fuzzing` stays off"
+    );
+    assert!(
+        !body.contains("--release-type") && !body.contains("--baseline-"),
+        "semver-checks must compare to crates.io from Cargo.toml, not a forced baseline"
+    );
+
+    let mut uses = Vec::new();
+    for line in body.lines() {
+        if let Some(spec) = uses_spec(line) {
+            uses.push(spec.to_string());
+        }
+    }
+    assert_eq!(
+        uses.len(),
+        1,
+        "semver-checks should only check out the repo, got {uses:?}"
+    );
+    assert!(
+        uses[0].starts_with("actions/checkout@"),
+        "semver-checks must not add a third-party install action, got {}",
+        uses[0]
+    );
+}
+
+#[test]
+fn contributing_documents_semver_checks_and_version_bumps() {
+    let path = repo_root().join("CONTRIBUTING.md");
+    let text = read(&path);
+    assert!(
+        text.contains("cargo-semver-checks") && text.contains("semver-checks"),
+        "{}: document the cargo-semver-checks job",
+        path.display()
+    );
+    assert!(
+        text.contains("0.(y+1).0") && text.contains("0.y.(z+1)"),
+        "{}: document 0.y.z bump rules for intentional API breaks and additions",
+        path.display()
+    );
+    assert!(
+        text.contains("lint")
+            && text.contains("test (ubuntu-latest)")
+            && text.contains("python (3.11)")
+            && text.contains("python (3.13)"),
+        "{}: keep the required check names in the cargo-semver-checks docs",
         path.display()
     );
 }
