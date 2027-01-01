@@ -203,6 +203,18 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(markdown, pdfmd.convert(self.data).markdown)
 
+    def test_dash_prefixed_input_after_end_of_options(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path.cwd()
+            try:
+                os.chdir(directory)
+                Path("-dash.pdf").write_bytes(self.data)
+                code, markdown, stderr = self.run_cli("--", "-dash.pdf")
+            finally:
+                os.chdir(previous)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(markdown, pdfmd.convert(self.data).markdown)
+
     def test_reads_a_pdf_from_stdin(self) -> None:
         code, markdown, _ = self.run_cli("-", stdin=self.data)
         self.assertEqual(code, 0)

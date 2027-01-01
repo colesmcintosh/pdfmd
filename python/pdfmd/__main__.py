@@ -39,7 +39,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "input",
         metavar="INPUT",
-        help='path to the input PDF, an http(s):// URL, or "-" for stdin (http/https only)',
+        help='path to the input PDF, an http(s):// URL, or "-" for stdin (http/https only). '
+        'Put -- before a filename starting with a dash, e.g. pdfmd -- -report.pdf',
     )
     parser.add_argument(
         "-o",
